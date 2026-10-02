@@ -31,7 +31,11 @@
   <script type="module" src="./token-telemetry.js"></script>
   <script type="module" src="./context-compaction.js"></script>
 
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles/base.css">
+  <link rel="stylesheet" href="./styles/sidebar.css">
+  <link rel="stylesheet" href="./styles/conversation.css">
+  <link rel="stylesheet" href="./styles/panels.css">
+  <link rel="stylesheet" href="./styles/mobile.css">
 </head>
 <body>
 
@@ -440,7 +444,8 @@
       </div>
       <div class="setting-group">
         <label for="cfg-api-key">API Key (Google AI Studio)</label>
-        <input type="password" id="cfg-api-key">
+        <input type="password" id="cfg-api-key" autocomplete="off" spellcheck="false" placeholder="Introduce tu API key">
+        <div class="setting-help">Se guarda únicamente en el almacenamiento local de este dispositivo y nunca forma parte del repositorio.</div>
       </div>
       <div class="setting-group">
         <label for="cfg-internal-system-prompt">Prompt interno</label>

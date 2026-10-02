@@ -1,0 +1,657 @@
+    /* ========================================================
+       COMPREHENSIVE MOBILE-FIRST RESPONSIVE STYLESHEET (<=768px)
+       Strictly isolates mobile overrides without modifying desktop.
+       ======================================================== */
+    .mobile-backdrop {
+      display: none;
+    }
+
+    .mobile-sheet-grip {
+      display: none;
+    }
+
+    @media (max-width: 768px) {
+      html, body {
+        height: var(--app-height, 100dvh);
+        min-height: var(--app-height, 100dvh);
+        width: 100%;
+        overflow: hidden;
+        position: fixed;
+        -webkit-text-size-adjust: 100%;
+        -ms-text-size-adjust: 100%;
+        overscroll-behavior: none;
+        touch-action: pan-x pan-y;
+      }
+
+      html {
+        inset: 0;
+        height: 100%;
+        min-height: 100%;
+      }
+
+      body {
+        display: block;
+        position: fixed;
+        top: var(--viewport-offset-top, 0px);
+        left: 0;
+        right: 0;
+        min-height: 0;
+        background-color: var(--bg-root);
+      }
+
+      /* Disable desktop mouse drag handles */
+      .sidebar-resizer,
+      .info-resizer {
+        display: none !important;
+      }
+
+      /* Dark translucent backdrop for drawer panels */
+      .mobile-backdrop {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background: rgba(4, 4, 7, 0.72);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        z-index: 850;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+
+      body.mobile-sidebar-open .mobile-backdrop,
+      body.mobile-info-open .mobile-backdrop {
+        opacity: 1;
+        pointer-events: auto;
+      }
+
+      /* Left Sidebar as Off-Canvas Drawer */
+      #sidebar {
+        position: fixed !important;
+        top: 0 !important;
+        left: 0 !important;
+        bottom: 0 !important;
+        height: 100% !important;
+        height: 100dvh !important;
+        width: min(344px, 88vw) !important;
+        max-width: 88vw !important;
+        min-width: 0 !important;
+        z-index: 1000 !important;
+        margin-left: 0 !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
+        transform: translateX(-102%);
+        transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.34s ease !important;
+        box-shadow: none;
+        background-color: #0c0c11 !important;
+        border-right: 1px solid var(--border-subtle);
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        will-change: transform;
+        contain: layout paint style;
+      }
+
+      body.mobile-sidebar-open #sidebar {
+        transform: translateX(0) !important;
+        box-shadow: 14px 0 36px rgba(0, 0, 0, 0.9) !important;
+      }
+
+      /* Details use a native-style bottom sheet on phones. */
+      #info-sidebar {
+        position: fixed !important;
+        top: auto !important;
+        left: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        height: min(82dvh, 720px) !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        z-index: 1000 !important;
+        margin-right: 0 !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
+        transform: translateY(102%);
+        transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.32s ease !important;
+        box-shadow: none;
+        background-color: #111116 !important;
+        border: 1px solid #292933;
+        border-bottom: 0;
+        border-radius: 20px 20px 0 0;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+        padding-bottom: calc(30px + env(safe-area-inset-bottom, 0px));
+        will-change: transform;
+        contain: layout paint style;
+      }
+
+      body.mobile-info-open #info-sidebar {
+        transform: translateY(0) !important;
+        box-shadow: 0 -18px 48px rgba(0, 0, 0, 0.62) !important;
+      }
+
+      .mobile-sheet-grip {
+        display: block;
+        position: sticky;
+        top: 0;
+        z-index: 4;
+        width: 36px;
+        height: 5px;
+        margin: 8px auto 2px;
+        border-radius: 999px;
+        background: #454550;
+        flex: 0 0 auto;
+      }
+
+      .info-header {
+        position: sticky;
+        top: 15px;
+        z-index: 3;
+        padding: 10px 16px 12px !important;
+        background: #111116;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+      }
+
+      .info-content {
+        padding: 14px 12px 24px !important;
+        gap: 12px !important;
+      }
+
+      .info-section {
+        padding: 14px !important;
+        border-radius: 14px !important;
+      }
+
+      /* Main container occupies 100% screen */
+      #main {
+        width: 100% !important;
+        height: var(--app-height, 100dvh) !important;
+        position: relative !important;
+        overflow: hidden !important;
+        contain: layout paint style;
+      }
+
+      /* Mobile Header */
+      .chat-header {
+        padding: calc(6px + env(safe-area-inset-top, 0px)) 8px 6px !important;
+        min-height: calc(56px + env(safe-area-inset-top, 0px));
+        background: #0a0a0d;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        border-bottom: 1px solid var(--border-subtle);
+        transform: translateZ(0);
+      }
+
+      .header-left {
+        gap: 8px !important;
+        min-width: 0;
+        flex: 1;
+      }
+
+      #btn-expand-sidebar {
+        display: flex !important;
+        width: 44px !important;
+        height: 44px !important;
+        border-radius: 12px !important;
+        flex-shrink: 0;
+      }
+
+      .header-title-box {
+        min-width: 0;
+        flex: 1;
+        gap: 2px;
+      }
+
+      .header-meta {
+        font-size: 9.5px !important;
+        gap: 5px !important;
+      }
+
+      #badge-temp,
+      .temp-sep {
+        display: none !important;
+      }
+
+      .header-title {
+        font-size: 15px !important;
+        max-width: min(43vw, 190px);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .header-actions {
+        gap: 4px !important;
+        flex-shrink: 0;
+      }
+
+      .header-actions .btn-icon {
+        width: 44px !important;
+        height: 44px !important;
+        border-radius: 12px !important;
+      }
+
+      .btn-icon:active,
+      .btn-new-chat:active,
+      .custom-select-btn:active,
+      .chat-item:active,
+      .btn-send:active {
+        transform: scale(0.94);
+        transition-duration: 60ms;
+      }
+
+      /* Messages thread */
+      .messages-container {
+        padding: 18px 16px calc(var(--composer-height, 88px) + 18px) !important;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior-y: contain;
+        scroll-behavior: auto;
+        scrollbar-width: none;
+        contain: layout paint style;
+      }
+
+      .messages-container::-webkit-scrollbar,
+      #sidebar::-webkit-scrollbar,
+      #info-sidebar::-webkit-scrollbar {
+        display: none;
+      }
+
+      .messages-inner {
+        width: 100% !important;
+        max-width: 100% !important;
+        gap: 16px !important;
+      }
+
+      .empty-state {
+        margin: auto 0;
+        min-height: calc(100dvh - var(--composer-height, 88px) - 160px);
+        justify-content: center;
+        padding: 0 6px 8vh;
+      }
+
+      .empty-state h2 {
+        font-size: 24px;
+        letter-spacing: -0.035em;
+      }
+
+      .empty-state p {
+        font-size: 15px;
+        line-height: 1.55;
+        max-width: 340px;
+      }
+
+      /* User Message Bubble */
+      .message-user .message-content {
+        padding: 11px 14px !important;
+        font-size: 15px !important;
+        line-height: 1.55 !important;
+        border-radius: 14px 14px 2px 14px !important;
+        max-width: 88% !important;
+        margin-left: auto !important;
+        background: #151520 !important;
+        border: 1px solid #252538 !important;
+      }
+
+      /* AI Message Content */
+      .message-model .message-content {
+        font-size: 16px !important;
+        line-height: 1.68 !important;
+      }
+
+      .message-content {
+        -webkit-user-select: text !important;
+        user-select: text !important;
+      }
+
+      .message-block {
+        content-visibility: auto;
+        contain-intrinsic-size: auto 180px;
+      }
+
+      /* Grid & HTML Components: single-column stack on mobile */
+      .ai-grid, .grid-2, .ai-grid-3 {
+        grid-template-columns: 1fr !important;
+        gap: 8px !important;
+        margin: 10px 0 !important;
+      }
+
+      .stat-box {
+        padding: 10px 12px !important;
+      }
+
+      .stat-val {
+        font-size: 17px !important;
+      }
+
+      .callout, .ai-card {
+        padding: 12px 14px !important;
+        margin: 10px 0 !important;
+        border-radius: 8px !important;
+      }
+
+      /* Responsive Code Blocks */
+      .code-block-wrapper {
+        margin: 10px 0 !important;
+        border-radius: 8px !important;
+        max-width: 100% !important;
+      }
+
+      .code-block-header {
+        padding: 6px 10px !important;
+      }
+
+      .btn-copy-code {
+        min-height: 28px !important;
+        padding: 3px 10px !important;
+        font-size: 11px !important;
+      }
+
+      .code-block-wrapper pre {
+        padding: 10px 12px !important;
+      }
+
+      .code-block-wrapper pre code {
+        font-size: 12.5px !important;
+      }
+
+      /* Scrollable Tables on Mobile */
+      .message-content table {
+        display: block !important;
+        width: 100% !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+        margin: 10px 0 !important;
+      }
+
+      /* KaTeX Overflow */
+      .katex-display {
+        padding: 4px 0 !important;
+        margin: 10px 0 !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+      }
+
+      /* Thought & Reasoning block */
+      .thought-toggle {
+        min-height: 32px !important;
+        padding: 4px 0 !important;
+      }
+
+      .thought-text {
+        font-size: 12px !important;
+        max-height: 180px !important;
+      }
+
+      /* Floating Input Dock */
+      .input-dock {
+        position: absolute !important;
+        bottom: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        padding: 10px 10px calc(8px + env(safe-area-inset-bottom, 0px)) !important;
+        background: linear-gradient(to top, var(--bg-root) 74%, transparent 100%) !important;
+        z-index: 50 !important;
+        transform: translateZ(0);
+        contain: layout paint style;
+      }
+
+      body.mobile-keyboard-open .input-dock {
+        padding: 6px 10px 4px !important;
+      }
+
+      body.mobile-keyboard-open .messages-container {
+        padding-bottom: calc(var(--composer-height, 72px) + 8px) !important;
+      }
+
+      .input-dock-inner {
+        width: 100% !important;
+        max-width: 100% !important;
+      }
+
+      .permission-mode-trigger {
+        width: 38px;
+        height: 38px;
+        flex-basis: 38px;
+        border-radius: 12px;
+      }
+
+      .composer-status {
+        font-size: 10.5px;
+        padding: 4px 8px 0;
+      }
+
+      .input-card {
+        min-height: 48px;
+        padding: 4px 5px !important;
+        border-radius: 16px !important;
+        gap: 6px !important;
+        background: rgba(22, 22, 29, 0.98) !important;
+        border: 1px solid #2a2a35 !important;
+        flex-direction: column !important;
+        align-items: stretch !important;
+        box-shadow: 0 10px 34px rgba(0, 0, 0, 0.42), 0 1px 0 rgba(255,255,255,0.03) inset !important;
+      }
+
+      .composer-row {
+        width: 100%;
+        gap: 4px;
+      }
+
+      .btn-attach {
+        width: 38px;
+        height: 38px;
+        flex-basis: 38px;
+        border-radius: 12px;
+      }
+
+      .attachment-tray {
+        padding: 2px 2px 0;
+      }
+
+      .attachment-chip {
+        max-width: 220px;
+      }
+
+      .prompt-textarea {
+        font-size: 16px !important; /* CRITICAL: 16px prevents iOS/Android auto-zoom */
+        min-height: 38px !important;
+        max-height: 112px !important;
+        line-height: 1.35 !important;
+        padding: 8px 5px !important;
+        overflow-y: auto !important;
+        flex: 1;
+        field-sizing: content;
+      }
+
+      .prompt-textarea:focus-visible {
+        outline: none;
+      }
+
+      .input-card:focus-within {
+        border-color: #454555 !important;
+        box-shadow: 0 10px 34px rgba(0, 0, 0, 0.42), 0 0 0 3px rgba(240, 240, 245, 0.07) !important;
+      }
+
+      .btn-send {
+        width: 38px !important;
+        height: 38px !important;
+        min-height: 38px !important;
+        flex-basis: 38px !important;
+        padding: 0 !important;
+        border-radius: 50% !important;
+        justify-content: center;
+        touch-action: manipulation;
+      }
+
+      /* Settings Modal on Mobile */
+      .modal-card {
+        width: 100% !important;
+        max-width: none !important;
+        max-height: min(88dvh, 680px) !important;
+        overflow-y: auto !important;
+        padding: 8px 16px calc(18px + env(safe-area-inset-bottom, 0px)) !important;
+        border-radius: 20px 20px 0 0 !important;
+        border-bottom: 0 !important;
+        margin-top: auto;
+        transform: translateY(24px);
+        animation: sheetIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      }
+
+      .permission-modal-card {
+        gap: 12px !important;
+      }
+
+      .permission-option {
+        min-height: 68px;
+        padding: 11px 12px;
+        grid-template-columns: 10px minmax(0, 1fr);
+      }
+
+      .permission-option-approval {
+        display: none;
+      }
+
+      .preview-card {
+        height: min(92dvh, 760px) !important;
+        max-height: 92dvh !important;
+        padding: 0 !important;
+      }
+
+      .preview-body pre {
+        padding: 16px;
+        font-size: 12px;
+      }
+
+      .storage-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+      }
+
+      .storage-action {
+        min-height: 44px;
+        font-size: 13px;
+      }
+
+      .app-toast {
+        bottom: calc(var(--composer-height, 72px) + 14px);
+      }
+
+      .modal-overlay {
+        align-items: flex-end !important;
+        background: rgba(0, 0, 0, 0.58) !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+      }
+
+      .modal-title {
+        min-height: 48px;
+        font-size: 17px !important;
+      }
+
+      .setting-group label,
+      .ctrl-header,
+      .info-row {
+        font-size: 13px !important;
+      }
+
+      .setting-group input,
+      .setting-group textarea,
+      .ctrl-select,
+      .ctrl-textarea {
+        min-height: 44px;
+        font-size: 16px !important;
+        border-radius: 10px !important;
+      }
+
+      .ctrl-slider {
+        height: 28px !important;
+        background: transparent !important;
+      }
+
+      .ctrl-slider::-webkit-slider-runnable-track {
+        height: 5px;
+        border-radius: 999px;
+        background: #292934;
+      }
+
+      .ctrl-slider::-webkit-slider-thumb {
+        width: 24px;
+        height: 24px;
+        margin-top: -9px;
+      }
+
+      .sidebar-header {
+        padding: 12px 12px 10px 18px !important;
+        min-height: 58px;
+      }
+
+      .sidebar-top {
+        padding: 4px 12px 16px !important;
+      }
+
+      .btn-new-chat,
+      .custom-select-btn {
+        min-height: 48px;
+        border-radius: 12px !important;
+        font-size: 15px !important;
+      }
+
+      .dropdown-search input {
+        min-height: 44px;
+        font-size: 16px !important;
+        border-radius: 10px !important;
+      }
+
+      .dropdown-option,
+      .chat-item {
+        min-height: 48px;
+        padding: 11px 12px !important;
+        font-size: 15px !important;
+      }
+
+      .chat-item-del {
+        opacity: 1 !important;
+        min-width: 36px;
+        min-height: 36px;
+        font-size: 19px;
+      }
+
+      .sidebar-footer {
+        padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+      }
+
+      .sidebar-footer button,
+      .btn-small,
+      .btn-ghost {
+        min-height: 44px;
+        padding: 8px 12px !important;
+        font-size: 14px !important;
+      }
+
+      @keyframes sheetIn {
+        to { transform: translateY(0); }
+      }
+
+      /* Touch targets & tap optimizations */
+      button, input, textarea, select {
+        touch-action: manipulation;
+      }
+
+      .custom-select-wrap.open .custom-dropdown-menu {
+        max-height: 250px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        scroll-behavior: auto !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }

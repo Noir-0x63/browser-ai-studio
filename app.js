@@ -1,445 +1,11 @@
-    const DEFAULT_API_KEY = "";
-
-        const INTERNAL_SYSTEM_PROMPT = `Eres un asistente de IA analítico y riguroso.
-1. Utiliza prosa limpia y Markdown estándar por defecto para respuestas conversacionales, explicaciones y código.
-2. Emplea componentes HTML avanzados (<div class="callout">, <div class="ai-grid">, <div class="stat-box">, <span class="badge">) deliberada y exclusivamente cuando sea PERTINENTE (por ejemplo: informes técnicos estructurados, resúmenes ejecutivos, comparativas de métricas, alertas o paneles de datos donde la jerarquía visual aporte valor real). No fuerces tarjetas ni estilos para respuestas sencillas o prosa continua.
-3. Para cualquier formulación física, matemática o cuantitativa, usa LaTeX riguroso ($inline$ y $$block$$).
-4. Prioriza siempre precisión conceptual, rigor lógico y concisión sobre el artificio visual innecesario.`;
-
-    const DEFAULT_SYSTEM_PROMPT = INTERNAL_SYSTEM_PROMPT;
-
-    // Permission profiles are persisted per conversation. This is the shared
-    // contract for the UI and the future native broker; privileged operations
-    // must still be enforced by the native host, never by the WebView alone.
-    const AGENT_PERMISSION_MODES = Object.freeze({
-      chat: Object.freeze({
-        id: "chat",
-        label: "Solo chat",
-        badge: "Sin herramientas",
-        description: "El modelo conversa y analiza adjuntos, sin acceso a archivos, terminal ni red local.",
-        approvalLabel: "Sin acciones",
-        note: "No se exponen herramientas locales. Es el modo más aislado.",
-        capabilities: Object.freeze({ filesystem: "none", shell: "none", network: "none", processes: "none", approvals: "always" })
-      }),
-      read: Object.freeze({
-        id: "read",
-        label: "Solo lectura",
-        badge: "Workspace",
-        description: "Puede inspeccionar archivos y buscar dentro de las carpetas que hayas concedido, sin modificarlas.",
-        approvalLabel: "No escribe",
-        note: "El host nativo permitirá lectura únicamente dentro de los workspaces concedidos.",
-        capabilities: Object.freeze({ filesystem: "workspace-read", shell: "none", network: "none", processes: "none", approvals: "on-escalation" })
-      }),
-      agent: Object.freeze({
-        id: "agent",
-        label: "Agente",
-        badge: "Recomendado",
-        description: "Puede leer, editar y ejecutar comandos dentro del workspace. Pide permiso para salir de ese ámbito o realizar acciones sensibles.",
-        approvalLabel: "Según riesgo",
-        note: "Escritura y comandos quedan limitados al workspace; las escalaciones requieren tu aprobación.",
-        capabilities: Object.freeze({ filesystem: "workspace-write", shell: "workspace", network: "on-approval", processes: "workspace", approvals: "on-risk" })
-      }),
-      full: Object.freeze({
-        id: "full",
-        label: "Full access",
-        badge: "Sin límites",
-        description: "Acceso completo al filesystem, terminal, red y procesos de tu usuario, sin aprobaciones por acción.",
-        approvalLabel: "Nunca pregunta",
-        note: "Full access elimina el sandbox y las aprobaciones del broker nativo. El agente podrá actuar con los mismos permisos que la aplicación.",
-        capabilities: Object.freeze({ filesystem: "all", shell: "all", network: "all", processes: "all", approvals: "never" })
-      })
-    });
-
-    function normalizePermissionMode(mode) {
-      return Object.prototype.hasOwnProperty.call(AGENT_PERMISSION_MODES, mode) ? mode : "agent";
-    }
-
-    function permissionPolicySnapshot(mode) {
-      const policy = AGENT_PERMISSION_MODES[normalizePermissionMode(mode)];
-      return {
-        version: 1,
-        mode: policy.id,
-        label: policy.label,
-        capabilities: { ...policy.capabilities }
-      };
-    }
-
-
-    // ==========================================
-    // ROBUST INDEXEDDB STORAGE MANAGER
-    // ==========================================
-    let localSnapshotCorrupt = false;
-
-    function parseConversationsSafely(raw, source = "localStorage") {
-      if (!raw) return [];
-      try {
-        const parsed = JSON.parse(raw);
-        if (!Array.isArray(parsed)) throw new Error("El respaldo no contiene una lista de conversaciones");
-        return parsed.filter(chat => chat && typeof chat.id === "string" && Array.isArray(chat.messages));
-      } catch (error) {
-        if (source === "localStorage") localSnapshotCorrupt = true;
-        console.error(`[Storage] Respaldo ${source} inválido; se conserva intacto y no se sobrescribe.`, error);
-        return [];
-      }
-    }
-
-    const StorageManager = {
-      dbName: "StudioAI_DB",
-      dbVersion: 2,
-      db: null,
-      writeQueues: new Map(),
-      persistenceGranted: false,
-
-      clone(value) {
-        if (typeof structuredClone === "function") return structuredClone(value);
-        return JSON.parse(JSON.stringify(value));
-      },
-
-      enqueue(key, operation) {
-        const previous = this.writeQueues.get(key) || Promise.resolve();
-        const next = previous.catch(() => {}).then(operation);
-        this.writeQueues.set(key, next);
-        return next.finally(() => {
-          if (this.writeQueues.get(key) === next) this.writeQueues.delete(key);
-        });
-      },
-
-      async flush() {
-        await Promise.allSettled([...this.writeQueues.values()]);
-      },
-
-      async init() {
-        if (navigator.storage?.persist) {
-          try {
-            this.persistenceGranted = await navigator.storage.persist();
-          } catch (error) {
-            console.warn("[Storage] El navegador no concedió persistencia explícita:", error);
-          }
-        }
-
-        return new Promise((resolve) => {
-          const request = indexedDB.open(this.dbName, this.dbVersion);
-
-          request.onupgradeneeded = (event) => {
-            const db = event.target.result;
-            if (!db.objectStoreNames.contains("conversations")) {
-              const store = db.createObjectStore("conversations", { keyPath: "id" });
-              store.createIndex("updatedAt", "updatedAt", { unique: false });
-              store.createIndex("createdAt", "createdAt", { unique: false });
-            }
-            if (!db.objectStoreNames.contains("settings")) {
-              db.createObjectStore("settings", { keyPath: "key" });
-            }
-            if (!db.objectStoreNames.contains("attachments")) {
-              const attachments = db.createObjectStore("attachments", { keyPath: "id" });
-              attachments.createIndex("chatId", "chatId", { unique: false });
-              attachments.createIndex("messageId", "messageId", { unique: false });
-              attachments.createIndex("createdAt", "createdAt", { unique: false });
-            }
-            if (!db.objectStoreNames.contains("revisions")) {
-              const revisions = db.createObjectStore("revisions", { keyPath: "revisionId" });
-              revisions.createIndex("chatId", "chatId", { unique: false });
-              revisions.createIndex("savedAt", "savedAt", { unique: false });
-            }
-            if (!db.objectStoreNames.contains("meta")) {
-              db.createObjectStore("meta", { keyPath: "key" });
-            }
-          };
-
-          request.onsuccess = async (event) => {
-            this.db = event.target.result;
-            this.db.onversionchange = () => {
-              this.db.close();
-              this.db = null;
-            };
-            await this.migrateFromLocalStorage();
-            resolve(this.db);
-          };
-
-          request.onblocked = () => {
-            console.warn("[Storage] La actualización está esperando a que se cierre otra pestaña antigua.");
-          };
-
-          request.onerror = (event) => {
-            console.error("[Storage] No se pudo abrir IndexedDB:", event.target.error);
-            resolve(null);
-          };
-        });
-      },
-
-      async migrateFromLocalStorage() {
-        if (!this.db) return;
-        const localChats = parseConversationsSafely(localStorage.getItem("agy_conversations"));
-        for (const localChat of localChats) {
-          const stored = await this.getConversation(localChat.id, true);
-          const localDate = new Date(localChat.updatedAt || localChat.createdAt || 0).getTime();
-          const storedDate = new Date(stored?.updatedAt || stored?.createdAt || 0).getTime();
-          if (!stored || localDate > storedDate || (localChat.messages?.length || 0) > (stored.messages?.length || 0)) {
-            if (!localChat.updatedAt) localChat.updatedAt = localChat.createdAt || new Date().toISOString();
-            await this.saveConversation(localChat, { history: Boolean(stored), preserveTimestamp: true });
-          }
-        }
-      },
-
-      getConversation(id, includeDeleted = false) {
-        return new Promise((resolve) => {
-          if (!this.db || !id) return resolve(null);
-          try {
-            const request = this.db.transaction("conversations", "readonly").objectStore("conversations").get(id);
-            request.onsuccess = () => {
-              const chat = request.result || null;
-              resolve(chat && (!chat.deletedAt || includeDeleted) ? chat : null);
-            };
-            request.onerror = () => resolve(null);
-          } catch (error) {
-            resolve(null);
-          }
-        });
-      },
-
-      getAllConversations(includeDeleted = false) {
-        return new Promise((resolve) => {
-          if (!this.db) {
-            const fallback = parseConversationsSafely(localStorage.getItem("agy_conversations"));
-            return resolve(includeDeleted ? fallback : fallback.filter(chat => !chat.deletedAt));
-          }
-          try {
-            const request = this.db.transaction("conversations", "readonly").objectStore("conversations").getAll();
-            request.onsuccess = () => {
-              const list = (request.result || []).filter(chat => includeDeleted || !chat.deletedAt);
-              list.sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
-              resolve(list);
-            };
-            request.onerror = () => resolve([]);
-          } catch (error) {
-            console.warn("[Storage] Error leyendo conversaciones:", error);
-            resolve([]);
-          }
-        });
-      },
-
-      countConversations(includeDeleted = false) {
-        return this.getAllConversations(includeDeleted).then(list => list.length);
-      },
-
-      saveConversation(chat, { history = true, preserveTimestamp = false } = {}) {
-        if (!chat?.id) return Promise.resolve(false);
-        if (!preserveTimestamp) chat.updatedAt = new Date().toISOString();
-        chat.revision = Math.max(1, Number(chat.revision || 0) + (preserveTimestamp ? 0 : 1));
-        const payload = this.clone(chat);
-
-        if (!this.db) return Promise.resolve(false);
-        return this.enqueue(`chat:${chat.id}`, () => new Promise((resolve) => {
-          try {
-            const stores = history ? ["conversations", "revisions"] : ["conversations"];
-            const tx = this.db.transaction(stores, "readwrite", { durability: "strict" });
-            const conversations = tx.objectStore("conversations");
-            const existingRequest = conversations.get(payload.id);
-
-            existingRequest.onsuccess = () => {
-              const existing = existingRequest.result;
-              if (history && existing) {
-                tx.objectStore("revisions").put({
-                  revisionId: `rev_${payload.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-                  chatId: payload.id,
-                  savedAt: new Date().toISOString(),
-                  chat: existing
-                });
-              }
-              conversations.put(payload);
-            };
-            existingRequest.onerror = () => conversations.put(payload);
-            tx.oncomplete = () => {
-              if (history) this.pruneRevisions(payload.id).catch(() => {});
-              resolve(true);
-            };
-            tx.onerror = () => {
-              console.error("[Storage] Escritura atómica fallida:", tx.error);
-              resolve(false);
-            };
-            tx.onabort = () => resolve(false);
-          } catch (error) {
-            console.error("[Storage] No se pudo iniciar la escritura:", error);
-            resolve(false);
-          }
-        }));
-      },
-
-      pruneRevisions(chatId, keep = 24) {
-        return new Promise((resolve) => {
-          if (!this.db) return resolve();
-          const tx = this.db.transaction("revisions", "readwrite");
-          const index = tx.objectStore("revisions").index("chatId");
-          const request = index.getAll(IDBKeyRange.only(chatId));
-          request.onsuccess = () => {
-            const revisions = request.result.sort((a, b) => new Date(b.savedAt) - new Date(a.savedAt));
-            for (const revision of revisions.slice(keep)) tx.objectStore("revisions").delete(revision.revisionId);
-          };
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => resolve();
-        });
-      },
-
-      getLatestRevision(chatId) {
-        return new Promise((resolve) => {
-          if (!this.db || !chatId) return resolve(null);
-          const request = this.db.transaction("revisions", "readonly").objectStore("revisions").index("chatId").getAll(IDBKeyRange.only(chatId));
-          request.onsuccess = () => {
-            const list = (request.result || []).sort((a, b) => new Date(b.savedAt) - new Date(a.savedAt));
-            resolve(list[0] || null);
-          };
-          request.onerror = () => resolve(null);
-        });
-      },
-
-      getAllRevisions() {
-        return new Promise((resolve) => {
-          if (!this.db) return resolve([]);
-          const request = this.db.transaction("revisions", "readonly").objectStore("revisions").getAll();
-          request.onsuccess = () => resolve(request.result || []);
-          request.onerror = () => resolve([]);
-        });
-      },
-
-      saveRevisionRecord(revision) {
-        if (!this.db || !revision?.revisionId || !revision?.chatId || !revision?.chat) return Promise.resolve(false);
-        return new Promise((resolve) => {
-          const tx = this.db.transaction("revisions", "readwrite");
-          tx.objectStore("revisions").put(revision);
-          tx.oncomplete = () => resolve(true);
-          tx.onerror = () => resolve(false);
-        });
-      },
-
-      async restoreLatestRevision(chatId) {
-        const revision = await this.getLatestRevision(chatId);
-        if (!revision?.chat) return false;
-        const restored = this.clone(revision.chat);
-        delete restored.deletedAt;
-        restored.updatedAt = new Date().toISOString();
-        return this.saveConversation(restored, { history: true });
-      },
-
-      async deleteConversation(id) {
-        const chat = await this.getConversation(id, true);
-        if (!chat) return false;
-        chat.deletedAt = new Date().toISOString();
-        return this.saveConversation(chat, { history: true });
-      },
-
-      async restoreConversation(id) {
-        const chat = await this.getConversation(id, true);
-        if (!chat) return false;
-        delete chat.deletedAt;
-        return this.saveConversation(chat, { history: true });
-      },
-
-      async clearAllConversations() {
-        const chats = await this.getAllConversations(false);
-        const results = [];
-        for (const chat of chats) results.push(await this.deleteConversation(chat.id));
-        return results.every(Boolean);
-      },
-
-      getDeletedConversations() {
-        return this.getAllConversations(true).then(list => list.filter(chat => chat.deletedAt));
-      },
-
-      saveAttachment(record) {
-        if (!record?.id || !record?.blob || !this.db) return Promise.resolve(false);
-        return this.enqueue(`attachment:${record.id}`, () => new Promise((resolve) => {
-          try {
-            const tx = this.db.transaction("attachments", "readwrite", { durability: "strict" });
-            tx.objectStore("attachments").put(record);
-            tx.oncomplete = () => resolve(true);
-            tx.onerror = () => resolve(false);
-            tx.onabort = () => resolve(false);
-          } catch (error) {
-            resolve(false);
-          }
-        }));
-      },
-
-      getAttachment(id) {
-        return new Promise((resolve) => {
-          if (!this.db || !id) return resolve(null);
-          const request = this.db.transaction("attachments", "readonly").objectStore("attachments").get(id);
-          request.onsuccess = () => resolve(request.result || null);
-          request.onerror = () => resolve(null);
-        });
-      },
-
-      getAllAttachments() {
-        return new Promise((resolve) => {
-          if (!this.db) return resolve([]);
-          const request = this.db.transaction("attachments", "readonly").objectStore("attachments").getAll();
-          request.onsuccess = () => resolve(request.result || []);
-          request.onerror = () => resolve([]);
-        });
-      },
-
-      getDraftAttachments(chatId) {
-        return new Promise((resolve) => {
-          if (!this.db || !chatId) return resolve([]);
-          const request = this.db.transaction("attachments", "readonly").objectStore("attachments").index("chatId").getAll(IDBKeyRange.only(chatId));
-          request.onsuccess = () => resolve((request.result || []).filter(item => !item.messageId));
-          request.onerror = () => resolve([]);
-        });
-      },
-
-      linkAttachments(ids, messageId) {
-        if (!this.db || !ids?.length) return Promise.resolve(true);
-        return new Promise((resolve) => {
-          const tx = this.db.transaction("attachments", "readwrite", { durability: "strict" });
-          const store = tx.objectStore("attachments");
-          for (const id of ids) {
-            const request = store.get(id);
-            request.onsuccess = () => {
-              if (!request.result) return;
-              request.result.messageId = messageId;
-              store.put(request.result);
-            };
-          }
-          tx.oncomplete = () => resolve(true);
-          tx.onerror = () => resolve(false);
-          tx.onabort = () => resolve(false);
-        });
-      },
-
-      deleteDraftAttachment(id) {
-        return new Promise((resolve) => {
-          if (!this.db || !id) return resolve(false);
-          const tx = this.db.transaction("attachments", "readwrite");
-          const store = tx.objectStore("attachments");
-          const request = store.get(id);
-          request.onsuccess = () => {
-            if (request.result && !request.result.messageId) store.delete(id);
-          };
-          tx.oncomplete = () => resolve(true);
-          tx.onerror = () => resolve(false);
-        });
-      },
-
-      async getHealth() {
-        const [active, deleted, attachments, estimate, persisted] = await Promise.all([
-          this.countConversations(false),
-          this.getDeletedConversations().then(list => list.length),
-          this.getAllAttachments(),
-          navigator.storage?.estimate?.().catch(() => null),
-          navigator.storage?.persisted?.().catch(() => false)
-        ]);
-        return {
-          ready: Boolean(this.db),
-          persisted: Boolean(persisted || this.persistenceGranted),
-          active,
-          deleted,
-          attachments: attachments.length,
-          attachmentBytes: attachments.reduce((total, item) => total + Number(item.size || item.blob?.size || 0), 0),
-          usage: estimate?.usage || 0,
-          quota: estimate?.quota || 0
-        };
-      }
-    };
+import { StorageManager, hasCorruptLocalSnapshot, parseConversationsSafely } from "./storage-manager.js";
+import {
+  AGENT_PERMISSION_MODES,
+  DEFAULT_API_KEY,
+  DEFAULT_SYSTEM_PROMPT,
+  normalizePermissionMode,
+  permissionPolicySnapshot
+} from "./app-config.js";
 
     // Check if system prompt should be updated to pertinent-only v2 default
     if (!localStorage.getItem("agy_prompt_v2_applied")) {
@@ -595,6 +161,24 @@
       appToast.textContent = message;
       appToast.className = `app-toast show ${type === "error" ? "error" : ""}`;
       toastTimer = setTimeout(() => appToast.classList.remove("show"), 3200);
+    }
+
+    function getConfiguredApiKey() {
+      return String(state.apiKey || "").trim();
+    }
+
+    function openApiKeySettings() {
+      if (window.innerWidth <= 768) closeMobileDrawers();
+      cfgApiKey.value = getConfiguredApiKey();
+      settingsModal.classList.add("open");
+      showToast("Configura tu API key de Google AI Studio antes de enviar.", "error");
+      window.setTimeout(() => cfgApiKey.focus(), 0);
+    }
+
+    function requireApiKey() {
+      const apiKey = getConfiguredApiKey();
+      if (!apiKey) throw new Error("Falta la API key de Google AI Studio. Ábrela en Ajustes para continuar.");
+      return apiKey;
     }
 
     function getPermissionModeForChat(chat = getCurrentChat()) {
@@ -1760,12 +1344,13 @@
 
     async function fetchModelMetadata(modelName = state.model, { force = false } = {}) {
       const normalizedName = String(modelName || "").replace(/^models\//, "");
-      if (!normalizedName || !state.apiKey) return getModelInfo(normalizedName);
+      const apiKey = getConfiguredApiKey();
+      if (!normalizedName || !apiKey) return getModelInfo(normalizedName);
       const cached = getModelInfo(normalizedName);
       const cacheAge = Date.now() - new Date(cached?.fetchedAt || 0).getTime();
       if (!force && cached && cacheAge >= 0 && cacheAge < MODEL_CATALOG_MAX_AGE_MS) return cached;
 
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(normalizedName)}?key=${encodeURIComponent(state.apiKey)}`);
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(normalizedName)}?key=${encodeURIComponent(apiKey)}`);
       if (!response.ok) throw new Error(`No se pudo consultar el límite de ${normalizedName}`);
       const info = rememberModelInfo(await response.json(), "models.get");
       persistModelCatalog();
@@ -1773,8 +1358,10 @@
     }
 
     async function fetchAvailableModels() {
+      const apiKey = getConfiguredApiKey();
+      if (!apiKey) return;
       try {
-        const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key=${encodeURIComponent(state.apiKey)}`);
+        const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key=${encodeURIComponent(apiKey)}`);
         if (!resp.ok) return;
         const data = await resp.json();
         const available = (data.models || [])
@@ -1817,7 +1404,7 @@
           messageCount: chat.messages?.length || 0
         }));
         localStorage.setItem("agy_conversations_index", JSON.stringify(index));
-        if (localSnapshotCorrupt) return false;
+        if (hasCorruptLocalSnapshot()) return false;
         const serialized = JSON.stringify(state.conversations);
         if (serialized.length * 2 <= 3.5 * 1024 * 1024) {
           localStorage.setItem("agy_conversations", serialized);
@@ -2059,13 +1646,14 @@
     }
 
     async function uploadAttachmentToGemini(record) {
+      const apiKey = requireApiKey();
       const now = Date.now();
       if (record.remoteFile?.uri && Number(record.remoteFile.expiresAt || 0) > now + 5 * 60 * 1000) {
         return record.remoteFile;
       }
 
       composerStatus.textContent = `Subiendo ${record.name} de forma segura…`;
-      const startResponse = await fetch(`https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(state.apiKey)}`, {
+      const startResponse = await fetch(`https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(apiKey)}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -2097,7 +1685,7 @@
 
       for (let attempt = 0; file.state === "PROCESSING" && attempt < 30; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 1000));
-        const statusResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/${file.name}?key=${encodeURIComponent(state.apiKey)}`, {
+        const statusResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/${file.name}?key=${encodeURIComponent(apiKey)}`, {
           signal: state.abortController?.signal
         });
         if (!statusResponse.ok) throw new Error(`No se pudo verificar ${record.name}`);
@@ -2303,7 +1891,8 @@
     }
 
     async function countGeminiRequestTokens(bodyData) {
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.model)}:countTokens?key=${encodeURIComponent(state.apiKey)}`, {
+      const apiKey = requireApiKey();
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.model)}:countTokens?key=${encodeURIComponent(apiKey)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2324,6 +1913,7 @@
     async function generateContextMemorySummary({ chat, previousMemory, startIndex, endIndex, telemetryEnvelope }) {
       const memoryRuntime = requireContextCompaction();
       const tokenRuntime = requireTokenTelemetry();
+      const apiKey = requireApiKey();
       const transcript = memoryRuntime.buildCompactionTranscript(chat.messages, startIndex, endIndex);
       const summaryBody = {
         systemInstruction: {
@@ -2374,7 +1964,7 @@
 
       const startedAt = performance.now();
       try {
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.model)}:generateContent?key=${encodeURIComponent(state.apiKey)}`, {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(summaryBody),
@@ -2679,6 +2269,10 @@
     async function sendMessage() {
       const text = promptInput.value.trim();
       if ((!text && state.pendingAttachments.length === 0) || state.isGenerating) return;
+      if (!getConfiguredApiKey()) {
+        openApiKeySettings();
+        return;
+      }
 
       const chat = getCurrentChat();
       if (!chat) return;
@@ -2869,7 +2463,7 @@
         }
         let activeSystemInstruction = { parts: [{ text: finalSystemInstruction }] };
 
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(state.apiKey)}`;
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(requireApiKey())}`;
         let modelInfo = getModelInfo(state.model);
         try {
           modelInfo = await fetchModelMetadata(state.model) || modelInfo;
@@ -3354,6 +2948,7 @@
       badgeTemp.textContent = `TEMP: ${state.temperature}`;
       settingsModal.classList.remove("open");
       fetchAvailableModels();
+      showToast(state.apiKey ? "Ajustes guardados. La API key permanece solo en este dispositivo." : "Ajustes guardados. Falta una API key para enviar mensajes.", state.apiKey ? "info" : "error");
     });
 
     settingsModal.addEventListener("click", (e) => {
