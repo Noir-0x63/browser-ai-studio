@@ -202,6 +202,15 @@
         <div class="info-row"><span class="info-label">Modelo</span><span class="info-val" id="info-model-name">—</span></div>
         <div class="info-row"><span class="info-label">Temperatura</span><span class="info-val" id="info-temp-val">—</span></div>
         <div class="info-row"><span class="info-label">Acceso</span><span class="info-val" id="info-permission-mode">Agente</span></div>
+        <div class="web-tool-control">
+          <label for="sb-web-mode">Web en esta conversación</label>
+          <select id="sb-web-mode" class="ctrl-select">
+            <option value="off">Desactivada</option>
+            <option value="urls">Leer URLs</option>
+            <option value="search">Google Search + URLs</option>
+          </select>
+          <div id="web-tool-note" class="token-metric-note">No se enviarán herramientas web al modelo.</div>
+        </div>
       </div>
 
       <!-- Section: Editable internal prompt -->
@@ -380,6 +389,10 @@
           <span class="info-val" id="info-last-prompt">0</span>
         </div>
         <div class="info-row">
+          <span class="info-label">Web / herramientas</span>
+          <span class="info-val" id="info-last-tool-input">0</span>
+        </div>
+        <div class="info-row">
           <span class="info-label">Razonamiento</span>
           <span class="info-val" id="info-last-thought">0</span>
         </div>
@@ -410,6 +423,10 @@
         <div class="info-row">
           <span class="info-label">Entrada</span>
           <span class="info-val" id="info-session-prompt">0</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">Web / herramientas</span>
+          <span class="info-val" id="info-session-tool-input">0</span>
         </div>
         <div class="info-row">
           <span class="info-label">Salida + razonamiento</span>
@@ -470,6 +487,15 @@
           <option value="full">Full access</option>
         </select>
         <div class="setting-help">Cada conversación conserva su propio modo. Cambiar este valor no modifica chats existentes.</div>
+      </div>
+      <div class="setting-group">
+        <label for="cfg-default-web-mode">Web predeterminada para chats nuevos</label>
+        <select id="cfg-default-web-mode">
+          <option value="off" selected>Desactivada</option>
+          <option value="urls">Leer URLs proporcionadas</option>
+          <option value="search">Google Search + URLs</option>
+        </select>
+        <div class="setting-help">La herramienta queda desactivada por defecto. Cada conversación puede cambiarla desde Detalles.</div>
       </div>
       <div class="storage-panel">
         <div class="storage-panel-title">Datos y recuperación</div>

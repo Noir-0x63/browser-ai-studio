@@ -14,7 +14,8 @@ const messages = Array.from({ length: 12 }, (_, index) => ({
   timestamp: `2026-10-02T12:${String(index).padStart(2, "0")}:00Z`,
   content: `${index % 2 ? "Respuesta" : "Petición"} ${index + 1} ${"x".repeat(600)}`,
   attachments: index === 2 ? [{ id: "file-1", name: "contrato.pdf", type: "application/pdf", size: 42 }] : [],
-  toolCalls: index === 5 ? [{ name: "read_text_file", summary: "Leyó notas.txt", status: "done" }] : []
+  toolCalls: index === 5 ? [{ name: "read_text_file", summary: "Leyó notas.txt", status: "done" }] : [],
+  webEvidence: index === 1 ? { queries: ["documentación"], sources: [{ title: "Docs", url: "https://example.com/docs" }] } : null
 }));
 
 const boundary = chooseCompactionBoundary(
@@ -29,6 +30,7 @@ assert.equal(messages[boundary].role, "user");
 const transcript = buildCompactionTranscript(messages, 0, boundary);
 assert.match(transcript, /id=msg-1/);
 assert.match(transcript, /contrato\.pdf/);
+assert.match(transcript, /https:\/\/example\.com\/docs/);
 
 const memory = createContextMemory({
   id: "memory-1",
@@ -56,4 +58,3 @@ assert.ok(fallback.length <= 4_000);
 assert.equal(messages.length, 12, "la compactación nunca muta el historial");
 
 console.log("context-compaction: ok");
-

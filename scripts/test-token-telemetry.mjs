@@ -30,6 +30,18 @@ assert.equal(geminiUsage.totalTokens, 115);
 assert.equal(geminiUsage.exact, true);
 assert.equal(cacheHitRate(geminiUsage), 0.375);
 
+const webUsage = normalizeUsage({
+  promptTokenCount: 100,
+  toolUsePromptTokenCount: 900,
+  candidatesTokenCount: 50
+});
+assert.equal(webUsage.toolUseInputTokens, 900);
+assert.equal(webUsage.totalTokens, 1050);
+
+const webRequest = createRequestRecord({ id: "web-call", step: 1, preflight: { totalTokens: 100 } });
+completeRequestRecord(webRequest, { usage: webUsage });
+assert.equal(getEnvelopeContext({ requests: [webRequest], modelLimits: { inputTokenLimit: 2000 } }).latest.inputTokens, 1000);
+
 const openAiUsage = normalizeUsage({
   input_tokens: 80,
   output_tokens: 35,

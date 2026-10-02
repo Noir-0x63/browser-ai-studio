@@ -111,7 +111,7 @@ export function normalizeUsage(usage = {}, provider = "google-gemini") {
     usage.total_tokens
   );
   const isOpenAI = /^openai/i.test(provider);
-  const derivedTotal = inputTokens + outputTokens + (isOpenAI ? 0 : reasoningTokens);
+  const derivedTotal = inputTokens + toolUseInputTokens + outputTokens + (isOpenAI ? 0 : reasoningTokens);
   const hasProviderCount = [
     "promptTokenCount", "prompt_token_count", "input_tokens", "inputTokens",
     "totalTokenCount", "total_token_count", "total_tokens", "totalTokens"
@@ -248,7 +248,9 @@ export function completeRequestRecord(record, { usage, finishReason, blockReason
 export function getRequestContext(request, modelLimits = {}) {
   const usage = normalizeUsage(request?.usage);
   const preflight = normalizePreflight(request?.preflight);
-  const inputTokens = usage.exact ? usage.inputTokens : preflight.inputTokens;
+  const inputTokens = usage.exact
+    ? usage.inputTokens + usage.toolUseInputTokens
+    : preflight.inputTokens;
   const inputTokenLimit = tokenInteger(modelLimits.inputTokenLimit);
   const remainingTokens = inputTokenLimit ? Math.max(0, inputTokenLimit - inputTokens) : 0;
   const utilization = inputTokenLimit ? inputTokens / inputTokenLimit : 0;

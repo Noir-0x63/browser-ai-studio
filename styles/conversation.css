@@ -551,6 +551,97 @@
       margin-top: 6px;
     }
 
+    .web-evidence {
+      width: min(100%, 680px);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      background: rgba(18, 18, 24, 0.72);
+      overflow: hidden;
+    }
+
+    .web-evidence > summary {
+      min-height: 38px;
+      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      list-style: none;
+      cursor: pointer;
+      color: var(--text-muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      user-select: none;
+    }
+
+    .web-evidence > summary::-webkit-details-marker { display: none; }
+    .web-evidence > summary::after { content: "+"; color: var(--text-faint); font-size: 14px; }
+    .web-evidence[open] > summary::after { content: "−"; }
+
+    .web-evidence-body {
+      padding: 0 8px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .web-evidence-queries {
+      padding: 0 4px 5px;
+      color: var(--text-faint);
+      font-size: 10.5px;
+      line-height: 1.45;
+    }
+
+    .web-source {
+      min-height: 42px;
+      padding: 7px 8px;
+      border-radius: 7px;
+      color: inherit;
+      text-decoration: none;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      transition: background 0.15s ease;
+    }
+
+    .web-source:hover,
+    .web-source:focus-visible {
+      background: var(--bg-surface-hover);
+      outline: none;
+    }
+
+    .web-source-index {
+      width: 22px;
+      height: 22px;
+      flex: 0 0 22px;
+      border-radius: 7px;
+      background: #242430;
+      color: #b8bbff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font: 600 10px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .web-source-copy {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .web-source-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--text-main);
+      font-size: 11.5px;
+    }
+
+    .web-source-meta {
+      color: var(--text-faint);
+      font-size: 10px;
+    }
+
     /* === BOTTOM DOCK (FLOATING INPUT) === */
     .input-dock {
       position: absolute;

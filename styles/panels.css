@@ -550,6 +550,22 @@
       font-size: 12px;
     }
 
+    .web-tool-control {
+      padding-top: 9px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .web-tool-control label {
+      color: var(--text-muted);
+      font-size: 11.5px;
+    }
+
+    #web-tool-note[data-state="active"] { color: #92d6b1; }
+    #web-tool-note[data-state="error"] { color: #ff9b9b; }
+
     .token-meter-box {
       margin-top: 4px;
       display: flex;

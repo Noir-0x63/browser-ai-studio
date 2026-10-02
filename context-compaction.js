@@ -108,6 +108,19 @@ function toolLines(toolCalls = []) {
   }).join("\n");
 }
 
+function webEvidenceLines(webEvidence) {
+  const sources = Array.isArray(webEvidence?.sources) ? webEvidence.sources : [];
+  const queries = Array.isArray(webEvidence?.queries) ? webEvidence.queries : [];
+  const lines = [];
+  if (queries.length) lines.push(`Consultas: ${queries.join(" | ")}`);
+  for (const source of sources.slice(0, 20)) {
+    if (!source?.url) continue;
+    if (/UNSAFE|FAILED|ERROR/i.test(String(source.status || ""))) continue;
+    lines.push(`- ${source.title || "Fuente"}: ${source.url}`);
+  }
+  return lines.join("\n");
+}
+
 export function buildCompactionTranscript(messages = [], startIndex = 0, endIndex = messages.length, {
   maxToolTraceCharsPerMessage = 16_000
 } = {}) {
@@ -124,6 +137,8 @@ export function buildCompactionTranscript(messages = [], startIndex = 0, endInde
     if (attachments) sections.push(`ADJUNTOS:\n${attachments}`);
     const tools = toolLines(message?.toolCalls);
     if (tools) sections.push(`ACCIONES DE HERRAMIENTAS:\n${tools}`);
+    const webEvidence = webEvidenceLines(message?.webEvidence);
+    if (webEvidence) sections.push(`EVIDENCIA WEB:\n${webEvidence}`);
     if (Array.isArray(message?.agentTurns) && message.agentTurns.length) {
       sections.push(`RESULTADOS COMPACTOS DE HERRAMIENTAS:\n${clipPreservingEnds(JSON.stringify(message.agentTurns), maxToolTraceCharsPerMessage)}`);
     }
@@ -229,4 +244,3 @@ if (typeof window !== "undefined") {
   window.ReverieContextCompaction = publicApi;
   document.documentElement.dataset.contextCompaction = "ready";
 }
-
