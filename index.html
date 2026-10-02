@@ -213,6 +213,26 @@
         </div>
       </div>
 
+      <div class="info-section memory-v2-section">
+        <div class="context-meter-head">
+          <div class="info-section-title">Memoria V2</div>
+          <span id="memory-status-badge" class="memory-status-badge" data-state="working">Preparando</span>
+        </div>
+        <div class="info-row"><span class="info-label">Fuentes vigentes</span><span class="info-val" id="memory-source-count">0</span></div>
+        <div class="info-row"><span class="info-label">Recuerdos verificables</span><span class="info-val" id="memory-assertion-count">0</span></div>
+        <div class="info-row"><span class="info-label">Pendientes</span><span class="info-val" id="memory-queue-count">0</span></div>
+        <div class="info-row"><span class="info-label">Reintentos</span><span class="info-val" id="memory-retry-count">0</span></div>
+        <div class="info-row"><span class="info-label">Bloqueados</span><span class="info-val" id="memory-blocked-count">0</span></div>
+        <div class="info-row memory-model-row"><span class="info-label">Modelo</span><span class="info-val" id="memory-model-value">Heredado</span></div>
+        <div id="memory-last-status" class="token-metric-note">Los índices son derivados y pueden reconstruirse sin alterar el chat.</div>
+        <div class="memory-actions">
+          <button id="btn-memory-refresh" class="btn-small" type="button">Indexar este chat</button>
+          <button id="btn-memory-retry" class="btn-ghost" type="button">Reintentar fallos</button>
+          <button id="btn-memory-rebuild" class="btn-ghost" type="button">Reconstruir índice</button>
+          <button id="btn-memory-rollback" class="btn-ghost" type="button" disabled>Deshacer</button>
+        </div>
+      </div>
+
       <!-- Section: Editable internal prompt -->
       <div class="info-section">
         <div class="info-section-title">Prompt interno</div>
@@ -496,6 +516,19 @@
           <option value="search">Google Search + URLs</option>
         </select>
         <div class="setting-help">La herramienta queda desactivada por defecto. Cada conversación puede cambiarla desde Detalles.</div>
+      </div>
+      <div class="setting-group memory-settings-group">
+        <div class="setting-inline-head">
+          <div>
+            <label for="cfg-memory-enabled">Memoria verificable</label>
+            <div class="setting-help">Indexa hechos con evidencia literal por conversación. Los chats originales no se reescriben.</div>
+          </div>
+          <input id="cfg-memory-enabled" class="setting-checkbox" type="checkbox" checked>
+        </div>
+        <label for="cfg-memory-model">Modelo de memoria</label>
+        <input id="cfg-memory-model" list="memory-model-options" spellcheck="false" autocomplete="off" placeholder="Heredar el modelo del chat">
+        <datalist id="memory-model-options"></datalist>
+        <div class="setting-help">Déjalo vacío para heredar el modelo activo. Esta elección solo afecta extracción y compactación; el chat conserva su propio modelo.</div>
       </div>
       <div class="storage-panel">
         <div class="storage-panel-title">Datos y recuperación</div>

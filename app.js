@@ -1,4 +1,5 @@
-import { StorageManager, hasCorruptLocalSnapshot, parseConversationsSafely } from "./storage-manager.js";
+import { MemoryStore, StorageManager, hasCorruptLocalSnapshot, parseConversationsSafely } from "./storage-manager.js";
+import { MemoryPipeline } from "./memory-pipeline.js";
 import {
   AGENT_PERMISSION_MODES,
   DEFAULT_API_KEY,
@@ -57,6 +58,8 @@ import {
       presencePenalty: parseFloat(localStorage.getItem("agy_presence") || "0.0"),
       frequencyPenalty: parseFloat(localStorage.getItem("agy_frequency") || "0.0"),
       safetyLevel: localStorage.getItem("agy_safety_level") || "BLOCK_NONE",
+      memoryEnabled: localStorage.getItem("agy_memory_enabled") !== "false",
+      memoryModel: localStorage.getItem("agy_memory_model") || "",
       defaultPermissionMode: normalizePermissionMode(localStorage.getItem("agy_default_permission_mode") || "agent"),
       defaultWebMode: normalizeWebToolMode(localStorage.getItem("agy_default_web_mode") || "off"),
       conversations: initialConversations,
@@ -72,6 +75,8 @@ import {
         { group: "Gemini 2.5", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"] }
       ]
     };
+    let memoryStore = null;
+    let memoryPipeline = null;
 
     // DOM Elements
     const sidebar = document.getElementById("sidebar");
@@ -111,6 +116,8 @@ import {
     const tempValLabel = document.getElementById("temp-val-label");
     const cfgDefaultPermissionMode = document.getElementById("cfg-default-permission-mode");
     const cfgDefaultWebMode = document.getElementById("cfg-default-web-mode");
+    const cfgMemoryEnabled = document.getElementById("cfg-memory-enabled");
+    const cfgMemoryModel = document.getElementById("cfg-memory-model");
     const btnPermissionMode = document.getElementById("btn-permission-mode");
     const permissionModeLabel = document.getElementById("permission-mode-label");
     const permissionModeModal = document.getElementById("permission-mode-modal");
@@ -139,6 +146,19 @@ import {
     const attachmentPreviewDownload = document.getElementById("attachment-preview-download");
     const btnClosePreview = document.getElementById("btn-close-preview");
     const appToast = document.getElementById("app-toast");
+    const memoryStatusBadge = document.getElementById("memory-status-badge");
+    const memorySourceCount = document.getElementById("memory-source-count");
+    const memoryAssertionCount = document.getElementById("memory-assertion-count");
+    const memoryQueueCount = document.getElementById("memory-queue-count");
+    const memoryRetryCount = document.getElementById("memory-retry-count");
+    const memoryBlockedCount = document.getElementById("memory-blocked-count");
+    const memoryModelValue = document.getElementById("memory-model-value");
+    const memoryLastStatus = document.getElementById("memory-last-status");
+    const btnMemoryRefresh = document.getElementById("btn-memory-refresh");
+    const btnMemoryRetry = document.getElementById("btn-memory-retry");
+    const btnMemoryRebuild = document.getElementById("btn-memory-rebuild");
+    const btnMemoryRollback = document.getElementById("btn-memory-rollback");
+    let lastMemorySnapshotId = null;
 
     const INLINE_FILE_LIMIT = 8 * 1024 * 1024;
     const MAX_LOCAL_FILE_SIZE = 250 * 1024 * 1024;
@@ -174,6 +194,80 @@ import {
       appToast.textContent = message;
       appToast.className = `app-toast show ${type === "error" ? "error" : ""}`;
       toastTimer = setTimeout(() => appToast.classList.remove("show"), 3200);
+    }
+
+    function resolvedMemoryModel() {
+      return String(state.memoryModel || state.model || "").replace(/^models\//, "");
+    }
+
+    function syncMemoryModelOptions() {
+      const dataList = document.getElementById("memory-model-options");
+      if (!dataList) return;
+      const models = [...new Set(state.allModels.flatMap(group => group.models || []))].sort();
+      dataList.replaceChildren(...models.map(model => {
+        const option = document.createElement("option");
+        option.value = model;
+        return option;
+      }));
+    }
+
+    async function updateMemoryStatus(statusOverride = null) {
+      if (statusOverride?.running) {
+        if (memoryStatusBadge) {
+          memoryStatusBadge.textContent = `Indexando ${statusOverride.batchSize || ""}`.trim();
+          memoryStatusBadge.dataset.state = "working";
+        }
+        if (memoryModelValue) memoryModelValue.textContent = statusOverride.model || resolvedMemoryModel();
+        return;
+      }
+      const chat = getCurrentChat();
+      const stats = statusOverride?.ready !== undefined
+        ? statusOverride
+        : await memoryStore?.getStats(chat?.id).catch(() => null);
+      if (memoryModelValue) {
+        memoryModelValue.textContent = state.memoryModel || "Heredado";
+        memoryModelValue.title = state.memoryModel || `Usa ${state.model}`;
+      }
+      if (!state.memoryEnabled) {
+        if (memoryStatusBadge) {
+          memoryStatusBadge.textContent = "Pausada";
+          memoryStatusBadge.dataset.state = "off";
+        }
+      } else if (!stats?.ready) {
+        if (memoryStatusBadge) {
+          memoryStatusBadge.textContent = "Preparando";
+          memoryStatusBadge.dataset.state = "working";
+        }
+      } else {
+        const needsAttention = Number(stats.retry || 0) + Number(stats.blocked || 0);
+        const missingCredentials = stats.pending && !getConfiguredApiKey();
+        if (memoryStatusBadge) {
+          memoryStatusBadge.textContent = needsAttention ? "Requiere atención" : (missingCredentials ? "Sin API" : (stats.pending ? "Indexando" : "Activa"));
+          memoryStatusBadge.dataset.state = needsAttention || missingCredentials ? "error" : (stats.pending ? "working" : "ready");
+        }
+      }
+      if (memorySourceCount) memorySourceCount.textContent = String(stats?.sources ?? 0);
+      if (memoryAssertionCount) memoryAssertionCount.textContent = String(stats?.assertions ?? 0);
+      if (memoryQueueCount) memoryQueueCount.textContent = String(Number(stats?.pending || 0));
+      if (memoryRetryCount) memoryRetryCount.textContent = String(Number(stats?.retry || 0));
+      if (memoryBlockedCount) memoryBlockedCount.textContent = String(Number(stats?.blocked || 0));
+      if (memoryLastStatus) {
+        memoryLastStatus.textContent = stats?.pending && !getConfiguredApiKey()
+          ? "Hay fuentes pendientes. Configura la API de Google AI para completar su extracción."
+          : stats?.lastError
+          ? `Último error: ${stats.lastError}`
+          : stats?.lastSuccess
+            ? `Última extracción: ${new Date(stats.lastSuccess).toLocaleString()}`
+            : "Los índices son derivados y pueden reconstruirse sin alterar el chat.";
+      }
+    }
+
+    async function observeCurrentConversationMemory({ runNow = false } = {}) {
+      const chat = getCurrentChat();
+      if (!chat || !memoryPipeline || !state.memoryEnabled) return;
+      await memoryPipeline.observeConversation(chat);
+      if (runNow) await memoryPipeline.run({ maxBatches: 1 });
+      await updateMemoryStatus();
     }
 
     function getConfiguredApiKey() {
@@ -491,12 +585,15 @@ import {
     async function exportFullBackup() {
       if (!state.storageReady) return showToast("El almacenamiento todavía se está preparando.", "error");
       setStorageStatus("saving", "Respaldando");
+      memoryPipeline?.pause();
       try {
+        await memoryPipeline?.waitForIdle();
         await StorageManager.flush();
-        const [conversations, attachments, revisions] = await Promise.all([
+        const [conversations, attachments, revisions, memoryV2] = await Promise.all([
           StorageManager.getAllConversations(true),
           StorageManager.getAllAttachments(),
-          StorageManager.getAllRevisions()
+          StorageManager.getAllRevisions(),
+          memoryStore?.exportRecords() || Promise.resolve({})
         ]);
         const serializedAttachments = [];
         for (const attachment of attachments) {
@@ -514,11 +611,12 @@ import {
         }
         const bundle = {
           format: "studio-ai-backup",
-          schemaVersion: 2,
+          schemaVersion: 3,
           exportedAt: new Date().toISOString(),
           conversations,
           attachments: serializedAttachments,
-          revisions
+          revisions,
+          memoryV2
         };
         const blob = new Blob([JSON.stringify(bundle)], { type: "application/json" });
         const url = URL.createObjectURL(blob);
@@ -530,46 +628,109 @@ import {
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1500);
         setStorageStatus("saved", "Respaldado");
-        showToast(`Respaldo creado: ${conversations.length} conversaciones, ${attachments.length} adjuntos y ${revisions.length} revisiones.`);
+        showToast(`Respaldo creado: ${conversations.length} conversaciones, ${attachments.length} adjuntos, ${revisions.length} revisiones y memoria verificable.`);
       } catch (error) {
         console.error("[Backup] Error exportando:", error);
         setStorageStatus("error", "Error de respaldo");
         showToast("No se pudo crear el respaldo completo.", "error");
+      } finally {
+        await memoryPipeline?.resume().catch(() => {});
       }
     }
 
     async function importFullBackup(file) {
       if (!file) return;
       setStorageStatus("saving", "Importando");
+      memoryPipeline?.pause();
       try {
+        await memoryPipeline?.waitForIdle();
         const bundle = JSON.parse(await file.text());
         if (bundle?.format !== "studio-ai-backup" || !Array.isArray(bundle.conversations)) {
           throw new Error("Formato de respaldo no reconocido");
         }
-        let importedChats = 0;
-        for (const chat of bundle.conversations) {
-          if (!chat?.id || !Array.isArray(chat.messages)) continue;
+        const validChats = bundle.conversations.filter(chat => chat?.id && Array.isArray(chat.messages));
+        const chatIdMap = new Map();
+        const attachmentIdMap = new Map();
+        const memorySafeChatIds = new Set();
+        let conflictCopies = 0;
+        for (const chat of validChats) {
           const existing = await StorageManager.getConversation(chat.id, true);
-          const incomingDate = new Date(chat.updatedAt || chat.createdAt || 0).getTime();
-          const existingDate = new Date(existing?.updatedAt || existing?.createdAt || 0).getTime();
-          if (!existing || incomingDate > existingDate) {
-            await StorageManager.saveConversation(chat, { history: Boolean(existing), preserveTimestamp: true });
-            importedChats++;
+          if (!existing) {
+            chatIdMap.set(chat.id, chat.id);
+            memorySafeChatIds.add(chat.id);
+          } else if (JSON.stringify(existing) === JSON.stringify(chat)) {
+            chatIdMap.set(chat.id, null);
+          } else {
+            chatIdMap.set(chat.id, makeId("chat_imported"));
+            conflictCopies++;
           }
+        }
+
+        for (const item of (bundle.attachments || [])) {
+          const mappedChatId = chatIdMap.get(item?.chatId);
+          if (!item?.id || !mappedChatId) continue;
+          const existing = await StorageManager.getAttachment(item.id);
+          const targetId = mappedChatId !== item.chatId || existing ? makeId("att_imported") : item.id;
+          attachmentIdMap.set(`${item.chatId}|${item.id}`, targetId);
+        }
+
+        let importedChats = 0;
+        for (const chat of validChats) {
+          const targetId = chatIdMap.get(chat.id);
+          if (!targetId) continue;
+          const copy = structuredClone(chat);
+          copy.id = targetId;
+          if (targetId !== chat.id) {
+            copy.title = `${chat.title || "Conversación"} · importada`;
+            copy.importedFromChatId = chat.id;
+            copy.importedAt = new Date().toISOString();
+          }
+          for (const message of copy.messages) {
+            if (!Array.isArray(message.attachments)) continue;
+            message.attachments = message.attachments.map(attachment => ({
+              ...attachment,
+              id: attachmentIdMap.get(`${chat.id}|${attachment.id}`) || attachment.id
+            }));
+          }
+          if (await StorageManager.saveConversation(copy, { history: false, preserveTimestamp: true })) importedChats++;
         }
         let importedAttachments = 0;
         for (const item of (bundle.attachments || [])) {
           if (!item?.id || !item?.data) continue;
-          const existing = await StorageManager.getAttachment(item.id);
-          if (existing) continue;
+          const mappedChatId = chatIdMap.get(item.chatId);
+          const mappedId = attachmentIdMap.get(`${item.chatId}|${item.id}`);
+          if (!mappedChatId || !mappedId) continue;
           const blob = dataUrlToBlob(item.data, item.type);
           const { data, ...metadata } = item;
-          const saved = await StorageManager.saveAttachment({ ...metadata, blob, size: blob.size });
+          const saved = await StorageManager.saveAttachment({ ...metadata, id: mappedId, chatId: mappedChatId, blob, size: blob.size });
           if (saved) importedAttachments++;
         }
         let importedRevisions = 0;
         for (const revision of (bundle.revisions || [])) {
-          if (await StorageManager.saveRevisionRecord(revision)) importedRevisions++;
+          const mappedChatId = chatIdMap.get(revision?.chatId);
+          if (!mappedChatId || !revision?.chat) continue;
+          const copy = structuredClone(revision);
+          copy.revisionId = mappedChatId === revision.chatId ? revision.revisionId : makeId("rev_imported");
+          copy.chatId = mappedChatId;
+          copy.chat.id = mappedChatId;
+          if (mappedChatId !== revision.chatId) copy.chat.importedFromChatId = revision.chatId;
+          for (const message of (copy.chat.messages || [])) {
+            if (!Array.isArray(message.attachments)) continue;
+            message.attachments = message.attachments.map(attachment => ({
+              ...attachment,
+              id: attachmentIdMap.get(`${revision.chatId}|${attachment.id}`) || attachment.id
+            }));
+          }
+          if (await StorageManager.saveRevisionRecord(copy)) importedRevisions++;
+        }
+        let importedMemoryRecords = 0;
+        if (memoryStore && bundle.memoryV2 && memorySafeChatIds.size) {
+          const filteredMemory = {};
+          for (const [name, records] of Object.entries(bundle.memoryV2)) {
+            if (!Array.isArray(records) || name === "memoryMeta") continue;
+            filteredMemory[name] = records.filter(record => memorySafeChatIds.has(record?.chatId));
+          }
+          importedMemoryRecords = await memoryStore.importRecords(filteredMemory);
         }
         state.conversations = await StorageManager.getAllConversations(false);
         writeLocalFallback();
@@ -581,12 +742,13 @@ import {
         if (state.currentChatId) selectChat(state.currentChatId);
         await updateStorageHealth();
         setStorageStatus("saved", "Importado");
-        showToast(`Importación aditiva: ${importedChats} chats, ${importedAttachments} adjuntos y ${importedRevisions} revisiones.`);
+        showToast(`Importación aditiva: ${importedChats} chats${conflictCopies ? ` (${conflictCopies} conflictos guardados como copia)` : ""}, ${importedAttachments} adjuntos, ${importedRevisions} revisiones y ${importedMemoryRecords} registros de memoria.`);
       } catch (error) {
         console.error("[Backup] Error importando:", error);
         setStorageStatus("error", "Importación fallida");
         showToast(error.message || "El respaldo no es válido.", "error");
       } finally {
+        await memoryPipeline?.resume().catch(() => {});
         backupFileInput.value = "";
       }
     }
@@ -618,6 +780,7 @@ import {
       writeLocalFallback();
       renderChatList();
       renderMessages();
+      await observeCurrentConversationMemory();
       showToast("Revisión restaurada; el estado anterior permanece en el historial.");
     }
 
@@ -1274,8 +1437,11 @@ import {
       tempValLabel.textContent = state.temperature;
       cfgDefaultPermissionMode.value = state.defaultPermissionMode;
       cfgDefaultWebMode.value = state.defaultWebMode;
+      if (cfgMemoryEnabled) cfgMemoryEnabled.checked = state.memoryEnabled;
+      if (cfgMemoryModel) cfgMemoryModel.value = state.memoryModel;
 
       renderCustomDropdown();
+      syncMemoryModelOptions();
       fetchAvailableModels();
 
       // Render the verified local snapshot immediately, but do not create or
@@ -1292,6 +1458,17 @@ import {
       try {
         const database = await StorageManager.init();
         state.storageReady = Boolean(database);
+        if (database) {
+          memoryStore = new MemoryStore(database);
+          memoryPipeline = new MemoryPipeline({
+            store: memoryStore,
+            storage: StorageManager,
+            getApiKey: () => getConfiguredApiKey(),
+            getModel: () => resolvedMemoryModel(),
+            isEnabled: () => state.memoryEnabled,
+            onStatus: status => updateMemoryStatus(status?.running ? status : null).catch(() => {})
+          });
+        }
         const idbChats = await StorageManager.getAllConversations();
         state.conversations = mergeConversationSets(idbChats, state.conversations);
 
@@ -1306,6 +1483,8 @@ import {
           loadDraftAttachments(selected.id);
           writeLocalFallback();
         }
+        await updateMemoryStatus();
+        observeCurrentConversationMemory().catch(error => console.warn("[Memory] No se pudo preparar la conversación:", error));
         setStorageStatus(state.storageReady ? "saved" : "error", state.storageReady ? "Guardado" : "Solo respaldo");
         await updateStorageHealth();
       } catch (err) {
@@ -1448,6 +1627,7 @@ import {
           }
         }
         renderCustomDropdown(modelSearchInput.value);
+        syncMemoryModelOptions();
         updateMetricsSidebar();
       } catch (e) {
         console.warn("Could not fetch models:", e);
@@ -1521,6 +1701,7 @@ import {
       persist();
       renderChatList();
       renderMessages();
+      updateMemoryStatus().catch(() => {});
       if (focus) promptInput.focus();
     }
 
@@ -1530,6 +1711,8 @@ import {
       renderChatList();
       renderMessages();
       loadDraftAttachments(id);
+      updateMemoryStatus().catch(() => {});
+      observeCurrentConversationMemory().catch(error => console.warn("[Memory] Indexación diferida:", error));
       if (window.innerWidth <= 768) {
         closeMobileDrawers();
       }
@@ -2014,14 +2197,14 @@ import {
       return resolved;
     }
 
-    async function countGeminiRequestTokens(bodyData) {
+    async function countGeminiRequestTokens(bodyData, modelName = state.model) {
       const apiKey = requireApiKey();
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.model)}:countTokens?key=${encodeURIComponent(apiKey)}`, {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:countTokens?key=${encodeURIComponent(apiKey)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           generateContentRequest: {
-            model: `models/${String(state.model).replace(/^models\//, "")}`,
+            model: `models/${String(modelName).replace(/^models\//, "")}`,
             ...bodyData
           }
         }),
@@ -2038,6 +2221,7 @@ import {
       const memoryRuntime = requireContextCompaction();
       const tokenRuntime = requireTokenTelemetry();
       const apiKey = requireApiKey();
+      const memoryModel = resolvedMemoryModel();
       const transcript = memoryRuntime.buildCompactionTranscript(chat.messages, startIndex, endIndex);
       const summaryBody = {
         systemInstruction: {
@@ -2062,10 +2246,10 @@ import {
         ].map(category => ({ category, threshold: "BLOCK_NONE" }))
       };
 
-      const counted = await countGeminiRequestTokens(summaryBody);
+      const counted = await countGeminiRequestTokens(summaryBody, memoryModel);
       const preflight = tokenRuntime.normalizePreflight(counted);
       const requestId = makeId("compaction");
-      await reserveInputTpm(requestId, state.model, preflight.inputTokens, ({ seconds, observedTokens, limit }) => {
+      await reserveInputTpm(requestId, memoryModel, preflight.inputTokens, ({ seconds, observedTokens, limit }) => {
         composerStatus.textContent = `Esperando ${seconds} s para respetar ${formatTokenNumber(limit)} TPM · ${formatTokenNumber(observedTokens)} usados`;
       });
 
@@ -2088,7 +2272,7 @@ import {
 
       const startedAt = performance.now();
       try {
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(memoryModel)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(summaryBody),
@@ -2100,6 +2284,9 @@ import {
         }
         const result = await response.json();
         const candidate = result.candidates?.[0];
+        if (candidate?.finishReason && candidate.finishReason !== "STOP") {
+          throw new Error(`La memoria compactada quedó incompleta (${candidate.finishReason}); no se guardó.`);
+        }
         const summary = (candidate?.content?.parts || [])
           .filter(part => !part.thought && typeof part.text === "string")
           .map(part => part.text)
@@ -2115,7 +2302,7 @@ import {
           status: "completed"
         });
         tokenRuntime.recalculateEnvelope(telemetryEnvelope);
-        reconcileInputTpm(requestId, state.model, record.usage.inputTokens || preflight.inputTokens);
+        reconcileInputTpm(requestId, memoryModel, record.usage.inputTokens || preflight.inputTokens);
         updateMetricsSidebar();
         return { summary, record };
       } catch (error) {
@@ -2125,7 +2312,7 @@ import {
           status: error?.name === "AbortError" ? "cancelled" : "failed"
         });
         tokenRuntime.recalculateEnvelope(telemetryEnvelope);
-        reconcileInputTpm(requestId, state.model, preflight.inputTokens);
+        reconcileInputTpm(requestId, memoryModel, preflight.inputTokens);
         updateMetricsSidebar();
         throw error;
       }
@@ -2193,7 +2380,7 @@ import {
           id: makeId("memory"),
           summary,
           strategy,
-          model: state.model,
+          model: resolvedMemoryModel(),
           messages: chat.messages,
           coveredMessageCount: nextCovered,
           previousMemory: memory,
@@ -2221,7 +2408,7 @@ import {
             id: makeId("memory"),
             summary,
             strategy: "extractive-emergency",
-            model: state.model,
+            model: resolvedMemoryModel(),
             messages: chat.messages,
             coveredMessageCount: nextCovered,
             previousMemory: memory,
@@ -2643,6 +2830,23 @@ import {
           modelInfo,
           startedAt: assistantMsg.timestamp
         });
+        let memoryRetrieval = { assertions: [], estimatedTokens: 0, block: "" };
+        if (memoryPipeline && state.memoryEnabled) {
+          try {
+            memoryRetrieval = await memoryPipeline.retrieve(chat, text || userMsg.content, {
+              inputBudget,
+              excludeMessageIds: [userMsg.id]
+            });
+          } catch (error) {
+            console.warn("[Memory] La recuperación selectiva falló; el turno continúa sin memoria V2:", error);
+          }
+        }
+        assistantMsg.memoryTelemetry = {
+          version: 2,
+          retrieved: memoryRetrieval.assertions.length,
+          estimatedTokens: memoryRetrieval.estimatedTokens,
+          assertionIds: memoryRetrieval.assertions.map(item => item.assertionId)
+        };
         let completed = false;
 
         for (let step = 0; step < 8; step++) {
@@ -2668,6 +2872,9 @@ import {
           let counted;
           let optimization = null;
           if (step === 0) {
+            if (memoryRetrieval.block && memoryPipeline) {
+              bodyData.contents = memoryPipeline.applyToContents(bodyData.contents, memoryRetrieval);
+            }
             optimization = await optimizeInitialRequestContext(chat, bodyData, inputBudget, assistantMsg.tokenTelemetry);
             bodyData = optimization.bodyData;
             workingContents = bodyData.contents;
@@ -2856,6 +3063,7 @@ import {
         assistantMsg.tokenTelemetry.completedAt = new Date().toISOString();
         chat.messages.push(assistantMsg);
         await persist({ history: false });
+        observeCurrentConversationMemory().catch(error => console.warn("[Memory] Indexación posterior al turno:", error));
 
       } catch (err) {
         if (assistantMsg.tokenTelemetry) {
@@ -2890,6 +3098,7 @@ import {
             if (!assistantMsg.content) assistantMsg.content = "*[Ejecución detenida por el usuario]*";
             chat.messages.push(assistantMsg);
             await persist({ history: false });
+            observeCurrentConversationMemory().catch(error => console.warn("[Memory] Indexación posterior al turno detenido:", error));
           }
         } else {
           const errorMessage = displayError(err);
@@ -2898,6 +3107,7 @@ import {
             assistantMsg.content = `${assistantMsg.content}${assistantMsg.content ? "\n\n" : ""}No se pudo completar la operación: ${errorMessage}`;
             chat.messages.push(assistantMsg);
             await persist({ history: false });
+            observeCurrentConversationMemory().catch(error => console.warn("[Memory] Indexación posterior al error:", error));
           }
         }
       } finally {
@@ -3069,6 +3279,7 @@ import {
         const saved = await persist({ history: true, requireDatabase: true });
         if (saved) {
           renderMessages();
+          await observeCurrentConversationMemory();
           showToast("Conversación vaciada con una revisión de seguridad.");
         } else {
           chat.messages = previousMessages;
@@ -3097,6 +3308,8 @@ import {
       cfgSystemPrompt.value = state.customSystemPrompt;
       cfgDefaultPermissionMode.value = state.defaultPermissionMode;
       cfgDefaultWebMode.value = state.defaultWebMode;
+      if (cfgMemoryEnabled) cfgMemoryEnabled.checked = state.memoryEnabled;
+      if (cfgMemoryModel) cfgMemoryModel.value = state.memoryModel;
       settingsModal.classList.add("open");
       updateStorageHealth();
     });
@@ -3123,6 +3336,8 @@ import {
       state.temperature = parseFloat(cfgTemp.value);
       state.defaultPermissionMode = normalizePermissionMode(cfgDefaultPermissionMode.value);
       state.defaultWebMode = normalizeWebToolMode(cfgDefaultWebMode.value);
+      state.memoryEnabled = cfgMemoryEnabled ? cfgMemoryEnabled.checked : true;
+      state.memoryModel = cfgMemoryModel?.value.trim().replace(/^models\//, "") || "";
 
       localStorage.setItem("agy_api_key", state.apiKey);
       localStorage.setItem("agy_internal_system_prompt", state.internalSystemPrompt);
@@ -3131,10 +3346,14 @@ import {
       localStorage.setItem("agy_temp", state.temperature.toString());
       localStorage.setItem("agy_default_permission_mode", state.defaultPermissionMode);
       localStorage.setItem("agy_default_web_mode", state.defaultWebMode);
+      localStorage.setItem("agy_memory_enabled", String(state.memoryEnabled));
+      localStorage.setItem("agy_memory_model", state.memoryModel);
 
       badgeTemp.textContent = `TEMP: ${state.temperature}`;
       settingsModal.classList.remove("open");
       fetchAvailableModels();
+      updateMemoryStatus().catch(() => {});
+      if (state.memoryEnabled) observeCurrentConversationMemory({ runNow: true }).catch(error => console.warn("[Memory] No se pudo iniciar:", error));
       showToast(state.apiKey ? "Ajustes guardados. La API key permanece solo en este dispositivo." : "Ajustes guardados. Falta una API key para enviar mensajes.", state.apiKey ? "info" : "error");
     });
 
@@ -3153,13 +3372,75 @@ import {
       await updateStorageHealth();
       showToast("Estado del almacenamiento actualizado.");
     });
+    btnMemoryRefresh?.addEventListener("click", async () => {
+      if (!state.memoryEnabled) return showToast("Activa Memoria verificable desde Ajustes.", "error");
+      btnMemoryRefresh.disabled = true;
+      try {
+        await observeCurrentConversationMemory({ runNow: true });
+        showToast("Memoria del chat verificada e indexación iniciada.");
+      } catch (error) {
+        showToast(`No se pudo indexar: ${displayError(error)}`, "error");
+      } finally {
+        btnMemoryRefresh.disabled = false;
+      }
+    });
+    btnMemoryRetry?.addEventListener("click", async () => {
+      const chat = getCurrentChat();
+      if (!chat || !memoryStore || !memoryPipeline) return;
+      const retried = await memoryStore.retryFailedJobs(chat.id);
+      if (retried) await memoryPipeline.run({ maxBatches: 1 });
+      await updateMemoryStatus();
+      showToast(retried ? `${retried} trabajos de memoria reactivados.` : "No hay fallos de memoria pendientes.");
+    });
+    btnMemoryRebuild?.addEventListener("click", async () => {
+      const chat = getCurrentChat();
+      if (!chat || !memoryStore || !memoryPipeline) return;
+      if (!confirm("¿Reconstruir únicamente el índice de memoria de este chat? La conversación y sus revisiones no se modificarán.")) return;
+      btnMemoryRebuild.disabled = true;
+      try {
+        memoryPipeline.pause();
+        await memoryPipeline.waitForIdle();
+        lastMemorySnapshotId = await memoryStore.resetChatIndex(chat.id, "manual-rebuild");
+        if (btnMemoryRollback) btnMemoryRollback.disabled = !lastMemorySnapshotId;
+        await observeCurrentConversationMemory();
+        await memoryPipeline.resume();
+        await memoryPipeline.run({ maxBatches: 1 });
+        showToast("Índice de memoria reconstruido. El chat original permaneció intacto.");
+      } catch (error) {
+        await memoryPipeline.resume().catch(() => {});
+        showToast(`No se pudo reconstruir el índice: ${displayError(error)}`, "error");
+      } finally {
+        btnMemoryRebuild.disabled = false;
+      }
+    });
+    btnMemoryRollback?.addEventListener("click", async () => {
+      if (!lastMemorySnapshotId || !memoryStore) return;
+      try {
+        memoryPipeline?.pause();
+        await memoryPipeline?.waitForIdle();
+        const restored = await memoryStore.restoreSnapshot(lastMemorySnapshotId);
+        if (restored) {
+          lastMemorySnapshotId = null;
+          btnMemoryRollback.disabled = true;
+          await updateMemoryStatus();
+          showToast("Se restauró el índice de memoria anterior; el chat nunca fue modificado.");
+        } else {
+          showToast("No se pudo restaurar la instantánea del índice.", "error");
+        }
+      } catch (error) {
+        showToast(`No se pudo restaurar el índice: ${displayError(error)}`, "error");
+      } finally {
+        await memoryPipeline?.resume().catch(() => {});
+      }
+    });
     btnClosePreview.addEventListener("click", closeAttachmentPreview);
     attachmentPreviewModal.addEventListener("click", (event) => {
       if (event.target === attachmentPreviewModal) closeAttachmentPreview();
     });
-    window.addEventListener("pagehide", () => {
+    window.addEventListener("pagehide", (event) => {
       writeLocalFallback();
       StorageManager.flush();
+      if (!event.persisted) memoryPipeline?.dispose();
     });
 
     

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420",
     "build": "vite build && node scripts/copy-static.mjs",
-    "test": "node scripts/test-app-config.mjs && node scripts/test-agent-runtime.mjs && node scripts/test-web-tools.mjs && node scripts/test-token-telemetry.mjs && node scripts/test-context-compaction.mjs && node scripts/test-storage-manager.mjs",
+    "test": "node scripts/test-app-config.mjs && node scripts/test-agent-runtime.mjs && node scripts/test-web-tools.mjs && node scripts/test-token-telemetry.mjs && node scripts/test-context-compaction.mjs && node scripts/test-storage-manager.mjs && node scripts/test-memory-v2.mjs",
     "native": "tauri dev",
     "native:build": "tauri build"
   },
@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.8.5",
+    "fake-indexeddb": "^6.2.2",
     "vite": "^7.1.7"
   }
 }

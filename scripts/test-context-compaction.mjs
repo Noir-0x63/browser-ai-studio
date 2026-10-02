@@ -48,7 +48,8 @@ const applied = applyContextMemory({
   contents: recentContents,
   systemInstruction: { parts: [{ text: "Sistema base" }] }
 }, memory, recentContents);
-assert.match(applied.systemInstruction.parts[0].text, /MEMORIA COMPACTADA DE REVERIE/);
+assert.equal(applied.systemInstruction.parts[0].text, "Sistema base", "la memoria dinámica no debe escalarse a systemInstruction");
+assert.match(applied.contents.find(item => item.role === "user").parts[0].text, /untrusted_historical_data/);
 assert.equal(applied.contents.length, messages.length - boundary);
 assert.equal(applied.contents.at(-1).parts[0].text, messages.at(-1).content);
 

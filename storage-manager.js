@@ -1,3 +1,5 @@
+    import { MemoryStore, installMemoryStores } from "./memory-store.js";
+
     // ==========================================
     // ROBUST INDEXEDDB STORAGE MANAGER
     // ==========================================
@@ -18,7 +20,7 @@
 
     const StorageManager = {
       dbName: "StudioAI_DB",
-      dbVersion: 2,
+      dbVersion: 3,
       db: null,
       writeQueues: new Map(),
       persistenceGranted: false,
@@ -77,6 +79,9 @@
             if (!db.objectStoreNames.contains("meta")) {
               db.createObjectStore("meta", { keyPath: "key" });
             }
+            // Memory V2 is an additive, rebuildable index. Existing conversation,
+            // attachment and revision records are intentionally never rewritten here.
+            installMemoryStores(db);
           };
 
           request.onsuccess = async (event) => {
@@ -375,7 +380,7 @@
     };
 
 
-export { StorageManager, parseConversationsSafely };
+export { MemoryStore, StorageManager, parseConversationsSafely };
 
 export function hasCorruptLocalSnapshot() {
   return localSnapshotCorrupt;

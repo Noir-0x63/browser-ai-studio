@@ -1,7 +1,22 @@
-const CACHE_NAME = "studio-pwa-v21";
+const CACHE_NAME = "studio-pwa-v22-memory-v2";
 const ASSETS = [
   "/",
   "/index.html",
+  "/app.js",
+  "/storage-manager.js",
+  "/memory-core.js",
+  "/memory-store.js",
+  "/memory-pipeline.js",
+  "/context-compaction.js",
+  "/agent-runtime.js",
+  "/token-telemetry.js",
+  "/web-tools.js",
+  "/app-config.js",
+  "/styles/base.css",
+  "/styles/sidebar.css",
+  "/styles/conversation.css",
+  "/styles/panels.css",
+  "/styles/mobile.css",
   "/manifest.json",
   "/marked.min.js",
   "/node_modules/dompurify/dist/purify.es.mjs",

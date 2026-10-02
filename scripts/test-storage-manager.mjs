@@ -27,6 +27,6 @@ const original = { nested: { messages: ["dato"] } };
 const cloned = StorageManager.clone(original);
 cloned.nested.messages.push("nuevo");
 assert.deepEqual(original, { nested: { messages: ["dato"] } });
-assert.equal(StorageManager.dbVersion, 2, "el refactor no cambia el esquema de IndexedDB");
+assert.equal(StorageManager.dbVersion, 3, "Memory V2 usa una migración aditiva explícita");
 
 console.log("storage-manager: ok");
