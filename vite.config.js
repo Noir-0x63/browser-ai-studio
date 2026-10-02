@@ -1,0 +1,12 @@
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  base: "./",
+  clearScreen: false,
+  server: {
+    strictPort: true
+  },
+  build: {
+    target: "es2022"
+  }
+});

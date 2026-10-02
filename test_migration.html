@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="UTF-8"></head>
+<body>
+<script>
+// Simulate pre-existing localStorage chat
+localStorage.setItem("agy_conversations", JSON.stringify([{
+  id: "chat_migrated",
+  title: "Chat Migrado a IndexedDB",
+  createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
+  messages: [
+    { role: "user", content: "Prueba de migración", timestamp: new Date().toISOString() },
+    { role: "model", model: "gemma-4-31b-it", content: "Los datos ahora residen en IndexedDB con almacenamiento persistente.", timestamp: new Date().toISOString() }
+  ]
+}]));
+localStorage.setItem("agy_last_chat_id", "chat_migrated");
+location.href = "http://localhost:8080";
+</script>
+</body>
+</html>
