@@ -1,6 +1,6 @@
 # Reverie Studio
 
-PWA de chat con frontend compartido por una aplicación nativa Tauri. Incluye adjuntos, persistencia robusta en IndexedDB, permisos agentic, telemetría de tokens, control TPM, compactación incremental de contexto y herramientas web opcionales.
+PWA de chat con frontend compartido por una aplicación nativa Tauri. Incluye adjuntos, persistencia robusta en IndexedDB, permisos agentic, telemetría de tokens, control TPM, compactación incremental de contexto, herramientas web opcionales y un banco local de stickers invocable por la IA.
 
 ## Desarrollo
 
@@ -29,6 +29,7 @@ npm run native:build
 - `token-telemetry.js`: medición, ventanas de contexto y límites TPM.
 - `context-compaction.js`: memoria incremental y trazabilidad del resumen.
 - `web-tools.js`: modos web, validación de URLs y evidencia de Google Search/URL Context.
+- `sticker-system.js`: catálogo semántico, validación de imágenes y declaración de la herramienta `send_sticker`.
 - `styles/`: cascada dividida por responsabilidad.
 - `src-tauri/`: broker nativo y aplicación de permisos efectivos.
 
@@ -41,11 +42,20 @@ npm run native:build
 - El contenido web se trata como evidencia externa no confiable y su consumo se refleja en la telemetría de tokens.
 - En modelos Gemini 2.5 las herramientas locales se pausan durante un turno web; Gemini 3 permite combinarlas.
 
+## Stickers
+
+- El banco acepta PNG, JPEG, GIF y WebP de hasta 5 MB; SVG se rechaza para evitar contenido activo.
+- Cada sticker tiene un ID estable, nombre, significado y etiquetas. El modelo solo recibe esos metadatos, nunca el archivo.
+- La función es desactivable por conversación y ofrece modos ocasional, expresivo y roleplay con límites aplicados por la interfaz.
+- Archivar un sticker lo retira del catálogo activo, pero conserva su blob para que los mensajes históricos sigan renderizándolo.
+- El respaldo completo exporta e importa el banco de forma aditiva y remapea IDs cuando encuentra conflictos.
+
 ## Invariantes de datos
 
-- La base local usa `StudioAI_DB`, versión 2.
+- La base local usa `StudioAI_DB`, versión 4.
 - Los chats completos permanecen en `conversations`; la compactación no elimina mensajes.
 - Los campos web son aditivos: no requieren migrar la base ni reescribir chats existentes.
+- El almacén `stickers` se crea mediante una migración aditiva; no reescribe conversaciones, adjuntos, revisiones ni memoria.
 - Las escrituras importantes generan revisiones recuperables.
 - La importación de respaldos combina datos y nunca vacía la base existente.
 - Las credenciales se guardan localmente y no deben incorporarse al repositorio.

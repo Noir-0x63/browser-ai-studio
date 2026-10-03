@@ -1,4 +1,4 @@
-const CACHE_NAME = "studio-pwa-v22-memory-v2";
+const CACHE_NAME = "studio-pwa-v24-stickers";
 const ASSETS = [
   "/",
   "/index.html",
@@ -11,6 +11,7 @@ const ASSETS = [
   "/agent-runtime.js",
   "/token-telemetry.js",
   "/web-tools.js",
+  "/sticker-system.js",
   "/app-config.js",
   "/styles/base.css",
   "/styles/sidebar.css",

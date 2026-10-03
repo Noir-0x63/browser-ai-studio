@@ -211,6 +211,19 @@
           </select>
           <div id="web-tool-note" class="token-metric-note">No se enviarán herramientas web al modelo.</div>
         </div>
+        <div class="sticker-tool-control">
+          <label for="sb-sticker-mode">Stickers en esta conversación</label>
+          <select id="sb-sticker-mode" class="ctrl-select">
+            <option value="off">Desactivados</option>
+            <option value="subtle">Ocasionales</option>
+            <option value="expressive">Expresivos</option>
+            <option value="roleplay">Roleplay</option>
+          </select>
+          <div class="sticker-tool-footer">
+            <div id="sticker-tool-note" class="token-metric-note">La IA no puede enviar stickers.</div>
+            <button id="btn-open-sticker-bank" class="btn-ghost" type="button">Banco</button>
+          </div>
+        </div>
       </div>
 
       <div class="info-section memory-v2-section">
@@ -517,6 +530,17 @@
         </select>
         <div class="setting-help">La herramienta queda desactivada por defecto. Cada conversación puede cambiarla desde Detalles.</div>
       </div>
+      <div class="setting-group">
+        <label for="cfg-default-sticker-mode">Stickers predeterminados para chats nuevos</label>
+        <select id="cfg-default-sticker-mode">
+          <option value="off" selected>Desactivados</option>
+          <option value="subtle">Ocasionales · máximo 1</option>
+          <option value="expressive">Expresivos · máximo 2</option>
+          <option value="roleplay">Roleplay · máximo 3</option>
+        </select>
+        <div class="setting-help">La IA solo puede invocar IDs existentes. Los archivos nunca se envían al modelo.</div>
+        <button id="btn-manage-stickers" class="storage-action" type="button">Administrar banco de stickers</button>
+      </div>
       <div class="setting-group memory-settings-group">
         <div class="setting-inline-head">
           <div>
@@ -536,6 +560,7 @@
           <div class="storage-health-item"><div class="storage-health-label">Persistencia</div><div id="health-persistence" class="storage-health-value">Comprobando</div></div>
           <div class="storage-health-item"><div class="storage-health-label">Conversaciones</div><div id="health-conversations" class="storage-health-value">—</div></div>
           <div class="storage-health-item"><div class="storage-health-label">Adjuntos</div><div id="health-attachments" class="storage-health-value">—</div></div>
+          <div class="storage-health-item"><div class="storage-health-label">Stickers</div><div id="health-stickers" class="storage-health-value">—</div></div>
           <div class="storage-health-item"><div class="storage-health-label">Papelera</div><div id="health-trash" class="storage-health-value">—</div></div>
         </div>
         <div class="storage-actions">
@@ -569,6 +594,60 @@
         <button id="btn-select-workspace" class="permission-workspace-button" type="button">Seleccionar carpeta</button>
       </div>
       <div id="permission-policy-note" class="permission-policy-note"></div>
+    </div>
+  </div>
+
+  <div id="sticker-bank-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="sticker-bank-title">
+    <div class="modal-card sticker-bank-card">
+      <div class="mobile-sheet-grip" aria-hidden="true"></div>
+      <div class="modal-title">
+        <span id="sticker-bank-title">Banco de stickers</span>
+        <button id="btn-close-sticker-bank" class="btn-icon" type="button" aria-label="Cerrar banco de stickers">&times;</button>
+      </div>
+      <p class="permission-modal-intro">Sube reacciones visuales y describe cuándo debe usarlas la IA. PNG, JPEG, GIF o WebP, máximo 5 MB.</p>
+      <div class="sticker-editor">
+        <div id="sticker-upload-preview" class="sticker-upload-preview" aria-live="polite">
+          <span>Vista previa</span>
+        </div>
+        <div class="sticker-editor-fields">
+          <div class="setting-group">
+            <label for="sticker-file-input">Imagen</label>
+            <input id="sticker-file-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp,.png,.jpg,.jpeg,.gif,.webp" hidden>
+            <div class="sticker-file-row">
+              <button id="sticker-file-trigger" class="sticker-file-trigger" type="button">Elegir imagen</button>
+              <span id="sticker-file-name">Ninguna seleccionada</span>
+            </div>
+          </div>
+          <div class="sticker-editor-grid">
+            <div class="setting-group">
+              <label for="sticker-id-input">ID estable</label>
+              <input id="sticker-id-input" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="reverie_feliz">
+            </div>
+            <div class="setting-group">
+              <label for="sticker-name-input">Nombre</label>
+              <input id="sticker-name-input" type="text" maxlength="80" autocomplete="off" placeholder="Feliz">
+            </div>
+          </div>
+          <div class="setting-group">
+            <label for="sticker-description-input">Significado y situación de uso</label>
+            <textarea id="sticker-description-input" rows="2" maxlength="280" placeholder="Celebración alegre cuando algo salió especialmente bien"></textarea>
+          </div>
+          <div class="setting-group">
+            <label for="sticker-tags-input">Etiquetas separadas por comas</label>
+            <input id="sticker-tags-input" type="text" maxlength="300" autocomplete="off" placeholder="feliz, celebración, roleplay">
+          </div>
+        </div>
+      </div>
+      <div class="sticker-editor-actions">
+        <button id="btn-save-sticker" class="btn-new-chat" type="button">Añadir sticker</button>
+        <button id="btn-cancel-sticker-edit" class="btn-ghost" type="button" hidden>Cancelar edición</button>
+      </div>
+      <div class="sticker-bank-head">
+        <span>Stickers guardados</span>
+        <span id="sticker-bank-count">0</span>
+      </div>
+      <div id="sticker-bank-list" class="sticker-bank-list"></div>
+      <div class="setting-help">Archivar impide usos nuevos, pero conserva la imagen para el historial. El respaldo completo también incluye este banco.</div>
     </div>
   </div>
 

@@ -136,6 +136,7 @@ export function persistableParts(parts = []) {
 
 export function summarizeToolCall(call) {
   const args = call?.args || {};
+  if (call?.name === "send_sticker") return `Sticker ${String(args.sticker_id || args.stickerId || "")}`.trim();
   if (call?.name === "list_directory") return `Listar ${String(args.path || ".")}`;
   if (call?.name === "read_text_file") return `Leer ${String(args.path || "archivo")}`;
   if (call?.name === "write_text_file") return `Escribir ${String(args.path || "archivo")}`;

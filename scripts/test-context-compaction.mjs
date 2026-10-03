@@ -15,7 +15,8 @@ const messages = Array.from({ length: 12 }, (_, index) => ({
   content: `${index % 2 ? "Respuesta" : "Petición"} ${index + 1} ${"x".repeat(600)}`,
   attachments: index === 2 ? [{ id: "file-1", name: "contrato.pdf", type: "application/pdf", size: 42 }] : [],
   toolCalls: index === 5 ? [{ name: "read_text_file", summary: "Leyó notas.txt", status: "done" }] : [],
-  webEvidence: index === 1 ? { queries: ["documentación"], sources: [{ title: "Docs", url: "https://example.com/docs" }] } : null
+  webEvidence: index === 1 ? { queries: ["documentación"], sources: [{ title: "Docs", url: "https://example.com/docs" }] } : null,
+  stickers: index === 1 ? [{ id: "happy_01", reason: "celebración" }] : []
 }));
 
 const boundary = chooseCompactionBoundary(
@@ -31,6 +32,7 @@ const transcript = buildCompactionTranscript(messages, 0, boundary);
 assert.match(transcript, /id=msg-1/);
 assert.match(transcript, /contrato\.pdf/);
 assert.match(transcript, /https:\/\/example\.com\/docs/);
+assert.match(transcript, /happy_01: celebración/);
 
 const memory = createContextMemory({
   id: "memory-1",

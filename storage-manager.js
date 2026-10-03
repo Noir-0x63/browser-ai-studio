@@ -20,7 +20,7 @@
 
     const StorageManager = {
       dbName: "StudioAI_DB",
-      dbVersion: 3,
+      dbVersion: 4,
       db: null,
       writeQueues: new Map(),
       persistenceGranted: false,
@@ -71,6 +71,11 @@
               attachments.createIndex("messageId", "messageId", { unique: false });
               attachments.createIndex("createdAt", "createdAt", { unique: false });
             }
+            if (!db.objectStoreNames.contains("stickers")) {
+              const stickers = db.createObjectStore("stickers", { keyPath: "id" });
+              stickers.createIndex("updatedAt", "updatedAt", { unique: false });
+              stickers.createIndex("deletedAt", "deletedAt", { unique: false });
+            }
             if (!db.objectStoreNames.contains("revisions")) {
               const revisions = db.createObjectStore("revisions", { keyPath: "revisionId" });
               revisions.createIndex("chatId", "chatId", { unique: false });
@@ -79,7 +84,7 @@
             if (!db.objectStoreNames.contains("meta")) {
               db.createObjectStore("meta", { keyPath: "key" });
             }
-            // Memory V2 is an additive, rebuildable index. Existing conversation,
+            // Memory V2 and stickers are additive stores. Existing conversation,
             // attachment and revision records are intentionally never rewritten here.
             installMemoryStores(db);
           };
@@ -358,11 +363,79 @@
         });
       },
 
+      saveSticker(record) {
+        if (!record?.id || !record?.blob || !this.db) return Promise.resolve(false);
+        const now = new Date().toISOString();
+        const payload = {
+          ...record,
+          createdAt: record.createdAt || now,
+          updatedAt: now
+        };
+        delete payload.deletedAt;
+        return this.enqueue(`sticker:${record.id}`, () => new Promise((resolve) => {
+          try {
+            const tx = this.db.transaction("stickers", "readwrite", { durability: "strict" });
+            tx.objectStore("stickers").put(payload);
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+            tx.onabort = () => resolve(false);
+          } catch (error) {
+            resolve(false);
+          }
+        }));
+      },
+
+      getSticker(id, includeDeleted = false) {
+        return new Promise((resolve) => {
+          if (!this.db || !id || !this.db.objectStoreNames.contains("stickers")) return resolve(null);
+          const request = this.db.transaction("stickers", "readonly").objectStore("stickers").get(id);
+          request.onsuccess = () => {
+            const sticker = request.result || null;
+            resolve(sticker && (includeDeleted || !sticker.deletedAt) ? sticker : null);
+          };
+          request.onerror = () => resolve(null);
+        });
+      },
+
+      getAllStickers(includeDeleted = false) {
+        return new Promise((resolve) => {
+          if (!this.db || !this.db.objectStoreNames.contains("stickers")) return resolve([]);
+          const request = this.db.transaction("stickers", "readonly").objectStore("stickers").getAll();
+          request.onsuccess = () => {
+            const list = (request.result || []).filter(sticker => includeDeleted || !sticker.deletedAt);
+            list.sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
+            resolve(list);
+          };
+          request.onerror = () => resolve([]);
+        });
+      },
+
+      setStickerArchived(id, archived = true) {
+        if (!this.db || !id || !this.db.objectStoreNames.contains("stickers")) return Promise.resolve(false);
+        return this.enqueue(`sticker:${id}`, () => new Promise((resolve) => {
+          const tx = this.db.transaction("stickers", "readwrite", { durability: "strict" });
+          const store = tx.objectStore("stickers");
+          const request = store.get(id);
+          request.onsuccess = () => {
+            if (!request.result) return;
+            const record = request.result;
+            record.updatedAt = new Date().toISOString();
+            if (archived) record.deletedAt = record.updatedAt;
+            else delete record.deletedAt;
+            store.put(record);
+          };
+          tx.oncomplete = () => resolve(Boolean(request.result));
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        }));
+      },
+
       async getHealth() {
-        const [active, deleted, attachments, estimate, persisted] = await Promise.all([
+        const [active, deleted, attachments, stickers, estimate, persisted] = await Promise.all([
           this.countConversations(false),
           this.getDeletedConversations().then(list => list.length),
           this.getAllAttachments(),
+          this.getAllStickers(true),
           navigator.storage?.estimate?.().catch(() => null),
           navigator.storage?.persisted?.().catch(() => false)
         ]);
@@ -373,6 +446,9 @@
           deleted,
           attachments: attachments.length,
           attachmentBytes: attachments.reduce((total, item) => total + Number(item.size || item.blob?.size || 0), 0),
+          stickers: stickers.filter(item => !item.deletedAt).length,
+          archivedStickers: stickers.filter(item => item.deletedAt).length,
+          stickerBytes: stickers.reduce((total, item) => total + Number(item.size || item.blob?.size || 0), 0),
           usage: estimate?.usage || 0,
           quota: estimate?.quota || 0
         };

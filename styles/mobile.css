@@ -506,6 +506,37 @@
         gap: 12px !important;
       }
 
+      .sticker-bank-card {
+        max-height: 92dvh !important;
+      }
+
+      .sticker-editor {
+        grid-template-columns: 92px minmax(0, 1fr);
+        gap: 10px;
+      }
+
+      .sticker-upload-preview {
+        min-height: 92px;
+        align-self: start;
+      }
+
+      .sticker-editor-grid,
+      .sticker-bank-list {
+        grid-template-columns: 1fr;
+      }
+
+      .sticker-bank-actions button { min-height: 38px; }
+
+      .sticker-file-row { min-height: 44px; }
+      .sticker-file-trigger { min-height: 34px; font-size: 12px; }
+
+      .message-sticker {
+        width: 142px;
+        min-height: 84px;
+      }
+
+      .message-sticker img { max-height: 142px; }
+
       .permission-option {
         min-height: 68px;
         padding: 11px 12px;

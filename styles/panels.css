@@ -646,6 +646,198 @@
     #web-tool-note[data-state="active"] { color: #92d6b1; }
     #web-tool-note[data-state="error"] { color: #ff9b9b; }
 
+    .sticker-tool-control {
+      padding-top: 9px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .sticker-tool-control > label {
+      color: var(--text-muted);
+      font-size: 11.5px;
+    }
+
+    .sticker-tool-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .sticker-tool-footer .token-metric-note { flex: 1; }
+    .sticker-tool-footer .btn-ghost { margin: 0; flex: 0 0 auto; }
+    #sticker-tool-note[data-state="active"] { color: #c2b5ef; }
+    #sticker-tool-note[data-state="error"] { color: #ff9b9b; }
+
+    .sticker-bank-card {
+      width: min(94vw, 760px);
+      max-width: 760px;
+    }
+
+    .sticker-editor {
+      display: grid;
+      grid-template-columns: 150px minmax(0, 1fr);
+      gap: 14px;
+      align-items: stretch;
+    }
+
+    .sticker-upload-preview {
+      min-height: 150px;
+      border: 1px dashed #393945;
+      border-radius: 14px;
+      background: #0d0d12;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      color: var(--text-faint);
+      font-size: 11px;
+    }
+
+    .sticker-upload-preview img {
+      width: 100%;
+      height: 100%;
+      max-height: 190px;
+      object-fit: contain;
+    }
+
+    .sticker-editor-fields {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .sticker-file-row {
+      min-height: 38px;
+      padding: 5px 7px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 7px;
+      background: #0d0d12;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .sticker-file-trigger {
+      min-height: 28px;
+      padding: 5px 9px;
+      border: 1px solid #353541;
+      border-radius: 7px;
+      background: #1b1b23;
+      color: var(--text-main);
+      font: inherit;
+      font-size: 11px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .sticker-file-trigger:hover { border-color: var(--border-active); background: #22222b; }
+    #sticker-file-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--text-faint);
+      font-size: 10.5px;
+    }
+
+    .sticker-editor-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .sticker-editor-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sticker-editor-actions .btn-new-chat { width: auto; margin: 0; min-height: 38px; }
+
+    .sticker-bank-head {
+      padding-top: 12px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      justify-content: space-between;
+      color: var(--text-muted);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+
+    .sticker-bank-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .sticker-bank-empty {
+      grid-column: 1 / -1;
+      padding: 24px 14px;
+      border: 1px dashed var(--border-subtle);
+      border-radius: 12px;
+      color: var(--text-faint);
+      font-size: 12px;
+      text-align: center;
+    }
+
+    .sticker-bank-item {
+      min-width: 0;
+      padding: 9px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      background: #101015;
+      display: grid;
+      grid-template-columns: 54px minmax(0, 1fr);
+      gap: 9px;
+      align-items: center;
+    }
+
+    .sticker-bank-item[data-archived="true"] { opacity: 0.56; }
+
+    .sticker-bank-thumb {
+      width: 54px;
+      height: 54px;
+      border-radius: 11px;
+      background: #191920;
+      object-fit: contain;
+    }
+
+    .sticker-bank-copy { min-width: 0; }
+    .sticker-bank-name,
+    .sticker-bank-id {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sticker-bank-name { color: var(--text-main); font-size: 12px; font-weight: 600; }
+    .sticker-bank-id { color: var(--text-faint); font: 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+    .sticker-bank-actions {
+      grid-column: 1 / -1;
+      display: flex;
+      gap: 6px;
+    }
+
+    .sticker-bank-actions button {
+      min-height: 30px;
+      padding: 5px 8px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      background: #18181f;
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 10.5px;
+      cursor: pointer;
+    }
+
+    .sticker-bank-actions button:hover { color: var(--text-main); border-color: var(--border-active); }
+
     .token-meter-box {
       margin-top: 4px;
       display: flex;

@@ -121,6 +121,13 @@ function webEvidenceLines(webEvidence) {
   return lines.join("\n");
 }
 
+function stickerLines(stickers = []) {
+  if (!Array.isArray(stickers) || !stickers.length) return "";
+  return stickers.slice(0, 8).map(sticker => (
+    `- ${sticker?.id || "sticker"}: ${sticker?.reason || sticker?.description || sticker?.name || "reacción visual"}`
+  )).join("\n");
+}
+
 export function buildCompactionTranscript(messages = [], startIndex = 0, endIndex = messages.length, {
   maxToolTraceCharsPerMessage = 16_000
 } = {}) {
@@ -139,6 +146,8 @@ export function buildCompactionTranscript(messages = [], startIndex = 0, endInde
     if (tools) sections.push(`ACCIONES DE HERRAMIENTAS:\n${tools}`);
     const webEvidence = webEvidenceLines(message?.webEvidence);
     if (webEvidence) sections.push(`EVIDENCIA WEB:\n${webEvidence}`);
+    const stickers = stickerLines(message?.stickers);
+    if (stickers) sections.push(`STICKERS ENVIADOS:\n${stickers}`);
     if (Array.isArray(message?.agentTurns) && message.agentTurns.length) {
       sections.push(`RESULTADOS COMPACTOS DE HERRAMIENTAS:\n${clipPreservingEnds(JSON.stringify(message.agentTurns), maxToolTraceCharsPerMessage)}`);
     }
