@@ -179,6 +179,7 @@ import {
     const btnCancelStickerEdit = document.getElementById("btn-cancel-sticker-edit");
     const stickerBankList = document.getElementById("sticker-bank-list");
     const stickerBankCount = document.getElementById("sticker-bank-count");
+    const stickerBankStatus = document.getElementById("sticker-bank-status");
     const appToast = document.getElementById("app-toast");
     const memoryStatusBadge = document.getElementById("memory-status-badge");
     const memorySourceCount = document.getElementById("memory-source-count");
@@ -748,9 +749,24 @@ import {
       setStickerPreview(null);
     }
 
+    function updateStickerBankAvailability() {
+      const ready = Boolean(state.storageReady && StorageManager.db);
+      if (stickerBankStatus) {
+        stickerBankStatus.hidden = ready;
+        stickerBankStatus.dataset.state = ready ? "ready" : "pending";
+        stickerBankStatus.textContent = ready
+          ? ""
+          : "Preparando el almacenamiento local… El banco ya puede abrirse; la edición se activará al terminar.";
+      }
+      if (stickerFileTrigger) stickerFileTrigger.disabled = !ready;
+      if (btnSaveSticker) btnSaveSticker.disabled = !ready;
+      return ready;
+    }
+
     async function loadStickerBank() {
       state.stickers = state.storageReady ? await StorageManager.getAllStickers(true) : [];
       renderStickerBankList();
+      updateStickerBankAvailability();
       updateStickerModeUI();
       return state.stickers;
     }
@@ -808,11 +824,11 @@ import {
     }
 
     function openStickerBank() {
-      if (!state.storageReady) return showToast("Espera a que termine de prepararse el almacenamiento.", "error");
       closeMobileDrawers();
       settingsModal.classList.remove("open");
       resetStickerEditor();
       renderStickerBankList();
+      updateStickerBankAvailability();
       stickerBankModal.classList.add("open");
     }
 
@@ -849,7 +865,9 @@ import {
     }
 
     async function saveStickerFromEditor() {
-      if (!state.storageReady) return;
+      if (!updateStickerBankAvailability()) {
+        return showToast("El almacenamiento local todavía se está preparando.", "error");
+      }
       const wasEditing = Boolean(editingStickerId);
       const id = editingStickerId || normalizeStickerId(stickerIdInput.value);
       if (!isValidStickerId(id)) return showToast("El ID debe tener entre 2 y 64 caracteres: letras, números, guion o guion bajo.", "error");

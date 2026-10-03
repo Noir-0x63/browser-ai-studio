@@ -1,4 +1,4 @@
-const CACHE_NAME = "studio-pwa-v24-stickers";
+const CACHE_NAME = "studio-pwa-v25-sticker-bank-fix";
 const ASSETS = [
   "/",
   "/index.html",
@@ -53,7 +53,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Network-first with cache fallback for navigation / HTML documents
+  // Network-first keeps the HTML shell and its JS/CSS modules on the same
+  // release. Cache-first could combine a new index.html with an older app.js,
+  // leaving newly rendered controls without their event handlers.
   if (event.request.mode === "navigate" || event.request.destination === "document") {
     event.respondWith(
       fetch(event.request)
@@ -64,22 +66,22 @@ self.addEventListener("fetch", (event) => {
           }
           return response;
         })
-        .catch(() => caches.match(event.request))
+        .catch(async () => (await caches.match(event.request)) || caches.match("/index.html"))
     );
     return;
   }
 
-  // Cache-first with network fallback for static assets
+  // Prefer the current release online; retain the precache as an offline
+  // fallback. Successful responses refresh the active cache atomically.
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      if (cached) return cached;
-      return fetch(event.request).then((response) => {
+    fetch(event.request)
+      .then((response) => {
         if (response && response.status === 200 && event.request.method === "GET") {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }
         return response;
-      });
-    })
+      })
+      .catch(() => caches.match(event.request))
   );
 });

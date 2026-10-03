@@ -676,6 +676,24 @@
       max-width: 760px;
     }
 
+    .sticker-bank-status {
+      padding: 9px 11px;
+      border: 1px solid rgba(228, 181, 92, 0.32);
+      border-radius: 9px;
+      background: rgba(228, 181, 92, 0.08);
+      color: #e7c889;
+      font-size: 11px;
+      line-height: 1.45;
+    }
+
+    .sticker-bank-status[hidden] { display: none; }
+
+    .sticker-file-trigger:disabled,
+    .sticker-editor-actions button:disabled {
+      cursor: not-allowed;
+      opacity: 0.48;
+    }
+
     .sticker-editor {
       display: grid;
       grid-template-columns: 150px minmax(0, 1fr);
