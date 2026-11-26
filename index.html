@@ -16,10 +16,8 @@
   <link rel="stylesheet" href="katex.min.css">
   <script src="katex.min.js"></script>
 
-  <!-- Prism for Syntax Highlighting -->
-  <link rel="stylesheet" href="prism.min.css">
-  <script src="prism.min.js"></script>
-  <script src="prism-autoloader.min.js"></script>
+  <!-- Highlight.js Syntax Highlighting Theme -->
+  <link rel="stylesheet" href="./styles/highlight-theme.css">
 
   <!-- Marked for Markdown -->
   <script src="marked.min.js"></script>
@@ -34,6 +32,7 @@
   <link rel="stylesheet" href="./styles/base.css">
   <link rel="stylesheet" href="./styles/sidebar.css">
   <link rel="stylesheet" href="./styles/conversation.css">
+  <link rel="stylesheet" href="./styles/dil.css">
   <link rel="stylesheet" href="./styles/panels.css">
   <link rel="stylesheet" href="./styles/mobile.css">
 </head>
@@ -87,6 +86,9 @@
     </div>
 
     <div class="sidebar-section-title">Conversaciones</div>
+    <div class="sidebar-search-wrap">
+      <input type="search" id="chat-search-input" class="sidebar-search-input" placeholder="Buscar conversaciones..." aria-label="Buscar conversaciones">
+    </div>
     <div id="chat-list" class="chat-list">
       <!-- Chat history items -->
     </div>
@@ -108,17 +110,17 @@
           </svg>
         </button>
         <div class="header-title-box">
-          <div class="header-meta">
-            <span id="badge-model">GEMINI-2.5-FLASH</span>
-            <span class="sep temp-sep">·</span>
-            <span id="badge-temp">TEMP: 0.7</span>
-            <span class="sep">·</span>
-            <span id="storage-status" class="storage-status saving" aria-live="polite">Comprobando</span>
-          </div>
           <div id="conversation-title" class="header-title">Nueva conversación</div>
         </div>
       </div>
       <div class="header-actions">
+        <button id="btn-export-chat" class="btn-icon" title="Exportar conversación (Markdown)" aria-label="Exportar conversación">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+        </button>
         <button id="btn-clear-chat" class="btn-icon" title="Limpiar conversación actual" aria-label="Limpiar conversación actual">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="3 6 5 6 21 6"></polyline>
@@ -138,6 +140,11 @@
       <div id="messages-inner" class="messages-inner">
         <!-- Messages rendered here -->
       </div>
+      <button id="btn-scroll-bottom" class="btn-scroll-bottom" type="button" aria-label="Bajar al último mensaje" title="Bajar al último mensaje" hidden>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="6 9 12 15 18 9"></polyline>
+        </svg>
+      </button>
     </div>
 
     <!-- FLOATING INPUT DOCK -->
@@ -152,12 +159,12 @@
                 <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
               </svg>
             </button>
-            <button id="btn-permission-mode" class="permission-mode-trigger" type="button" data-mode="agent" aria-haspopup="dialog" aria-controls="permission-mode-modal" title="Cambiar permisos del agente">
-              <svg class="permission-mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3 5 6v5c0 4.6 2.9 8.4 7 10 4.1-1.6 7-5.4 7-10V6l-7-3Z"></path>
+            <button id="btn-mic" class="btn-attach" type="button" aria-label="Entrada de voz" title="Dictar mensaje (voz)">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                <line x1="12" y1="19" x2="12" y2="22"></line>
               </svg>
-              <span class="permission-mode-dot" aria-hidden="true"></span>
-              <span id="permission-mode-label" class="permission-mode-label">Agente</span>
             </button>
             <textarea 
               id="prompt-input" 
@@ -177,6 +184,110 @@
       </div>
     </div>
   </main>
+
+  <!-- LATERAL CANVAS PANEL (WORKBENCH / ARTIFACT RUNTIME) -->
+  <div id="canvas-resizer" class="canvas-resizer" title="Arrastra para redimensionar el canvas" hidden></div>
+  <section id="canvas-panel" class="canvas-panel" aria-label="Lienzo de artefactos" hidden>
+    <div class="canvas-header">
+      <div class="canvas-header-left">
+        <div class="canvas-artifact-badge">
+          <svg class="canvas-badge-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="16 18 22 12 16 6"></polyline>
+            <polyline points="8 6 2 12 8 18"></polyline>
+          </svg>
+          <span id="canvas-artifact-title" class="canvas-artifact-title">Sin artefacto</span>
+        </div>
+        <div class="canvas-version-pill" id="canvas-version-pill" title="Versión actual">v1</div>
+      </div>
+
+      <!-- Mode Switcher Tabs -->
+      <div class="canvas-tabs" role="tablist">
+        <button id="tab-canvas-preview" class="canvas-tab active" role="tab" aria-selected="true" data-tab="preview">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+          <span>Vista previa</span>
+        </button>
+        <button id="tab-canvas-code" class="canvas-tab" role="tab" aria-selected="false" data-tab="code">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="16 18 22 12 16 6"></polyline>
+            <polyline points="8 6 2 12 8 18"></polyline>
+          </svg>
+          <span>Código</span>
+        </button>
+        <button id="tab-canvas-console" class="canvas-tab" role="tab" aria-selected="false" data-tab="console">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="4 17 10 11 4 5"></polyline>
+            <line x1="12" y1="19" x2="20" y2="19"></line>
+          </svg>
+          <span>Consola</span>
+          <span id="canvas-error-badge" class="canvas-error-badge" hidden>0</span>
+        </button>
+      </div>
+
+      <!-- Canvas Actions -->
+      <div class="canvas-actions">
+        <button id="btn-canvas-reload" class="btn-icon" title="Recargar vista previa" aria-label="Recargar vista previa">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"></path>
+          </svg>
+        </button>
+        <button id="btn-canvas-copy" class="btn-icon" title="Copiar código fuente" aria-label="Copiar código fuente">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect>
+            <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path>
+          </svg>
+        </button>
+        <button id="btn-canvas-download" class="btn-icon" title="Descargar como archivo HTML" aria-label="Descargar archivo">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+        </button>
+        <button id="btn-canvas-open-tab" class="btn-icon" title="Abrir en pestaña nueva" aria-label="Abrir en pestaña nueva">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <line x1="10" y1="14" x2="21" y2="3"></line>
+          </svg>
+        </button>
+        <button id="btn-canvas-close" class="btn-icon" title="Cerrar canvas" aria-label="Cerrar canvas">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Canvas Body Containers -->
+    <div class="canvas-body">
+      <!-- Preview Pane -->
+      <div id="canvas-view-preview" class="canvas-view-pane active">
+        <iframe id="canvas-iframe" class="canvas-iframe" sandbox="allow-scripts allow-modals allow-downloads" title="Vista previa de artefacto"></iframe>
+      </div>
+
+      <!-- Code Pane -->
+      <div id="canvas-view-code" class="canvas-view-pane">
+        <div class="canvas-code-wrapper">
+          <pre class="canvas-code-pre"><code id="canvas-code-el" class="hljs language-html"></code></pre>
+        </div>
+      </div>
+
+      <!-- Console Pane -->
+      <div id="canvas-view-console" class="canvas-view-pane">
+        <div class="canvas-console-toolbar">
+          <span class="canvas-console-label">Registro de eventos</span>
+          <button id="btn-clear-console" class="btn-ghost btn-compact">Limpiar consola</button>
+        </div>
+        <div id="canvas-console-output" class="canvas-console-output">
+          <div class="console-empty">Sin mensajes de consola registrados.</div>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <!-- RIGHT SIDEBAR (DETAILS & TOKENS) -->
   <aside id="info-sidebar" aria-label="Detalles y ajustes">
@@ -199,9 +310,18 @@
     <div class="info-content">
 
       <div class="info-section model-summary">
+        <div class="info-row"><span class="info-label">Proveedor</span><span class="info-val" id="info-provider-name">Google AI Studio</span></div>
         <div class="info-row"><span class="info-label">Modelo</span><span class="info-val" id="info-model-name">—</span></div>
         <div class="info-row"><span class="info-label">Temperatura</span><span class="info-val" id="info-temp-val">—</span></div>
-        <div class="info-row"><span class="info-label">Acceso</span><span class="info-val" id="info-permission-mode">Agente</span></div>
+        <div class="chat-mode-control">
+          <label for="sb-chat-mode">Modo de esta conversación</label>
+          <select id="sb-chat-mode" class="ctrl-select">
+            <option value="study">Estudio y análisis riguroso</option>
+            <option value="roleplay">Roleplay e inmersión</option>
+            <option value="casual">Conversación casual</option>
+          </select>
+          <div id="chat-mode-note" class="token-metric-note">Rigor conceptual, lógica estricta y maquetación DIL.</div>
+        </div>
         <div class="web-tool-control">
           <label for="sb-web-mode">Web en esta conversación</label>
           <select id="sb-web-mode" class="ctrl-select">
@@ -223,6 +343,30 @@
             <div id="sticker-tool-note" class="token-metric-note">La IA no puede enviar stickers.</div>
             <button id="btn-open-sticker-bank" class="btn-ghost" type="button">Banco</button>
           </div>
+        </div>
+        <div class="image-tool-control">
+          <label for="sb-image-mode">Ilustraciones en esta conversación</label>
+          <select id="sb-image-mode" class="ctrl-select">
+            <option value="off">Desactivadas</option>
+            <option value="occasional">Ocasional (1 por respuesta)</option>
+            <option value="narrative">Narrativa (2 por respuesta)</option>
+            <option value="cinematic">Cinematográfica (3 por respuesta)</option>
+          </select>
+          <div id="image-tool-note" class="token-metric-note">La IA no puede generar imágenes.</div>
+        </div>
+        <div class="image-style-control" id="image-style-control" style="display: none;">
+          <label for="sb-image-style">Estilo artístico (se aplica a cada ilustración)</label>
+          <input type="text" id="sb-image-style" spellcheck="false" maxlength="400" placeholder="dark fantasy, oil painting, muted palette, cinematic light">
+          <label for="sb-image-model">Motor de imagen</label>
+          <select id="sb-image-model" class="ctrl-select">
+            <option value="auto">Automático: FLUX rápido; Klein con referencias</option>
+            <option value="flux-1-schnell">Cloudflare · FLUX.1 schnell — rápido, sin referencias</option>
+            <option value="flux-2-klein-4b">Cloudflare · FLUX.2 klein 4B — consistencia con referencias</option>
+            <option value="google-nano-banana-2">Google AI · Nano Banana 2 — tu misma API key, hasta 14 referencias</option>
+          </select>
+          <div class="info-section-title" style="margin-top: 8px;">Referencias visuales fijadas</div>
+          <div id="image-references-list"></div>
+          <div id="image-reference-note" class="token-metric-note">Pasa el cursor sobre una ilustración generada y usa fijar para mantener personajes o escenarios idénticos entre imágenes.</div>
         </div>
       </div>
 
@@ -248,27 +392,85 @@
 
       <!-- Section: Editable internal prompt -->
       <div class="info-section">
-        <div class="info-section-title">Prompt interno</div>
-        <textarea id="sb-internal-system-prompt" class="ctrl-textarea" rows="7" maxlength="50000" spellcheck="false" placeholder="Instrucciones base del sistema..."></textarea>
+        <div class="context-meter-head">
+          <div class="info-section-title">Prompt interno</div>
+          <span class="memory-status-badge" style="font-size:9.5px;">Este chat</span>
+        </div>
+        <textarea id="sb-internal-system-prompt" class="ctrl-textarea" rows="7" maxlength="50000" spellcheck="false" placeholder="Instrucciones base del sistema para este chat..."></textarea>
         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 4px; gap: 8px;">
           <button id="btn-save-sb-internal-prompt" class="btn-small" type="button">Guardar</button>
           <button id="btn-reset-sb-internal-prompt" class="btn-ghost" type="button">Restaurar base</button>
         </div>
         <div style="font-size: 10.5px; color: var(--text-faint); margin-top: 2px;">
-          Define el comportamiento base. No puede ampliar los permisos efectivos concedidos por el host.
+          Marco base aislado para esta conversación. No amplía permisos concedidos por el host.
         </div>
       </div>
 
       <!-- Section: Custom User Prompt (appended to internal base prompt) -->
       <div class="info-section">
-        <div class="info-section-title">Instrucción adicional</div>
-        <textarea id="sb-system-prompt" class="ctrl-textarea" rows="3" placeholder="Instrucción adicional para el modelo (ej: responde con tono socrático)..."></textarea>
+        <div class="context-meter-head">
+          <div class="info-section-title">Instrucción adicional</div>
+          <span class="memory-status-badge" style="font-size:9.5px;">Este chat</span>
+        </div>
+        <textarea id="sb-system-prompt" class="ctrl-textarea" rows="3" placeholder="Instrucción complementaria para este chat (ej: responde con tono socrático)..."></textarea>
         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 4px;">
           <button id="btn-save-sb-prompt" class="btn-small" type="button">Guardar</button>
           <button id="btn-clear-sb-prompt" class="btn-ghost" type="button">Limpiar</button>
         </div>
         <div style="font-size: 10.5px; color: var(--text-faint); margin-top: 2px;">
-          Se añade de forma complementaria al marco analítico interno del sistema.
+          Instrucción aislada y complementaria exclusiva para esta conversación.
+        </div>
+      </div>
+
+      <!-- Section: Thinking / Reasoning Config -->
+      <div class="info-section" id="thinking-section">
+        <div class="context-meter-head">
+          <div class="info-section-title">Razonamiento (Thinking)</div>
+          <span id="thinking-model-badge" class="memory-status-badge" data-state="ready">Gemini 3 · Nivel</span>
+        </div>
+        
+        <!-- Level Control (Gemini 3+) -->
+        <div class="ctrl-group" id="group-thinking-level">
+          <div class="ctrl-header">
+            <span>Nivel de razonamiento</span>
+          </div>
+          <select id="sb-thinking-level" class="ctrl-select">
+            <option value="auto" selected>Automático (Preset del modelo)</option>
+            <option value="minimal">Mínimo / Desactivado (minimal)</option>
+            <option value="low">Bajo (low)</option>
+            <option value="medium">Medio (medium)</option>
+            <option value="high">Alto (high)</option>
+            <option value="xhigh">Máximo (xhigh)</option>
+          </select>
+        </div>
+
+        <!-- Budget Control (Gemini 2.5) -->
+        <div class="ctrl-group" id="group-thinking-budget" style="display: none;">
+          <div class="ctrl-header">
+            <span>Presupuesto de tokens</span>
+          </div>
+          <select id="sb-thinking-budget" class="ctrl-select">
+            <option value="-1" selected>Dinámico · Automático (-1)</option>
+            <option value="0">Desactivado (0 tokens)</option>
+            <option value="1024">1,024 tokens</option>
+            <option value="2048">2,048 tokens</option>
+            <option value="4096">4,096 tokens</option>
+            <option value="8192">8,192 tokens</option>
+            <option value="16384">16,384 tokens</option>
+            <option value="32768">32,768 tokens</option>
+          </select>
+        </div>
+
+        <!-- Include Thoughts Checkbox -->
+        <div class="ctrl-group">
+          <label class="ctrl-checkbox-label" for="sb-include-thoughts">
+            <input type="checkbox" id="sb-include-thoughts" checked>
+            <span>Mostrar bloques de razonamiento (<code>includeThoughts</code>)</span>
+          </label>
+        </div>
+        
+        <div id="thinking-note" class="token-metric-note">
+          Gemini 3 ajusta el razonamiento por nivel cualitativo (minimal a xhigh).
         </div>
       </div>
 
@@ -349,7 +551,7 @@
         </div>
 
         <!-- Penalties -->
-        <div class="ctrl-group">
+        <div class="ctrl-group" id="group-presence-penalty">
           <div class="ctrl-header">
             <span>Presence Penalty</span>
             <span class="ctrl-val" id="lbl-presence">0.0</span>
@@ -357,12 +559,71 @@
           <input type="range" id="sb-presence" class="ctrl-slider" min="-2" max="2" step="0.1" value="0.0">
         </div>
 
-        <div class="ctrl-group">
+        <div class="ctrl-group" id="group-frequency-penalty">
           <div class="ctrl-header">
             <span>Frequency Penalty</span>
             <span class="ctrl-val" id="lbl-frequency">0.0</span>
           </div>
           <input type="range" id="sb-frequency" class="ctrl-slider" min="-2" max="2" step="0.1" value="0.0">
+        </div>
+
+        <!-- Seed -->
+        <div class="ctrl-group">
+          <div class="ctrl-header">
+            <span>Semilla (Seed)</span>
+            <span class="ctrl-val" id="lbl-seed">Aleatorio</span>
+          </div>
+          <div style="display: flex; gap: 6px;">
+            <input type="number" id="sb-seed" class="ctrl-input" placeholder="Vacío = aleatorio" min="0" max="2147483647">
+            <button id="btn-random-seed" class="btn-ghost btn-compact" type="button" title="Generar semilla aleatoria" aria-label="Generar semilla aleatoria">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 3 5 5-5 5"/><path d="M4 20L21 3"/><path d="m21 16-5 5-5-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+            </button>
+            <button id="btn-clear-seed" class="btn-ghost btn-compact" type="button" title="Limpiar semilla">✕</button>
+          </div>
+          <div style="font-size: 10.5px; color: var(--text-faint);">
+            Fija el valor de decodificación para obtener respuestas reproducibles.
+          </div>
+        </div>
+
+        <!-- Stop Sequences -->
+        <div class="ctrl-group">
+          <div class="ctrl-header">
+            <span>Secuencias de Parada (Stop Sequences)</span>
+            <span class="ctrl-val" id="lbl-stop-count">0/5</span>
+          </div>
+          <input type="text" id="sb-stop-sequences" class="ctrl-input" placeholder="Separadas por coma (ej: FIN, Humano:, ---)">
+          <div style="font-size: 10.5px; color: var(--text-faint);">
+            Detiene la generación de inmediato al producir cualquiera de estas secuencias (hasta 5).
+          </div>
+        </div>
+      </div>
+
+      <!-- Section: Structured Output & Format -->
+      <div class="info-section">
+        <div class="info-section-title">Formato de Respuesta</div>
+        <div class="ctrl-group">
+          <div class="ctrl-header">
+            <span>Formato de salida (MIME)</span>
+          </div>
+          <select id="sb-response-mime" class="ctrl-select">
+            <option value="text/plain" selected>Texto / Markdown (text/plain)</option>
+            <option value="application/json">JSON estructurado (application/json)</option>
+          </select>
+        </div>
+
+        <div id="response-schema-wrap" class="ctrl-group" style="display: none;">
+          <div class="ctrl-header">
+            <span>JSON Schema (Opcional)</span>
+            <span class="ctrl-val" id="lbl-schema-valid">Sin schema</span>
+          </div>
+          <textarea id="sb-response-schema" class="ctrl-textarea" rows="4" spellcheck="false" placeholder='{\n  "type": "object",\n  "properties": {\n    "resultado": { "type": "string" }\n  }\n}'></textarea>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+            <button id="btn-format-schema" class="btn-ghost btn-compact" type="button">Formatear JSON</button>
+            <button id="btn-clear-schema" class="btn-ghost btn-compact" type="button">Limpiar</button>
+          </div>
+        </div>
+        <div id="response-mime-note" class="token-metric-note">
+          Salida estándar en prosa o Markdown.
         </div>
       </div>
 
@@ -486,114 +747,212 @@
 
   <!-- SETTINGS MODAL -->
   <div id="settings-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-    <div class="modal-card">
+    <div class="modal-card settings-card">
       <div class="mobile-sheet-grip" aria-hidden="true"></div>
       <div class="modal-title">
         <span id="settings-title">Ajustes</span>
         <button id="btn-close-settings" class="btn-icon" type="button" aria-label="Cerrar ajustes">&times;</button>
       </div>
-      <div class="setting-group">
-        <label for="cfg-api-key">API Key (Google AI Studio)</label>
-        <input type="password" id="cfg-api-key" autocomplete="off" spellcheck="false" placeholder="Introduce tu API key">
-        <div class="setting-help">Se guarda únicamente en el almacenamiento local de este dispositivo y nunca forma parte del repositorio.</div>
-      </div>
-      <div class="setting-group">
-        <label for="cfg-internal-system-prompt">Prompt interno</label>
-        <textarea id="cfg-internal-system-prompt" rows="7" maxlength="50000" spellcheck="false" placeholder="Instrucciones base del sistema..."></textarea>
-        <div class="setting-help">Se usa como prompt base. Los permisos efectivos continúan controlados por la aplicación nativa.</div>
-        <button id="btn-reset-cfg-internal-prompt" class="btn-ghost" type="button">Restaurar prompt base</button>
-      </div>
-      <div class="setting-group">
-        <label for="cfg-system-prompt">Instrucción adicional</label>
-        <textarea id="cfg-system-prompt" rows="3" placeholder="Instrucción adicional para el modelo (opcional)..."></textarea>
-      </div>
-      <div class="setting-group">
-        <label for="cfg-temp">Temperatura: <span id="temp-val-label">0.7</span></label>
-        <input type="range" id="cfg-temp" min="0" max="2" step="0.05" value="0.7">
-      </div>
-      <div class="setting-group">
-        <label for="cfg-default-permission-mode">Permisos predeterminados para chats nuevos</label>
-        <select id="cfg-default-permission-mode">
-          <option value="chat">Solo chat</option>
-          <option value="read">Solo lectura</option>
-          <option value="agent" selected>Agente</option>
-          <option value="full">Full access</option>
-        </select>
-        <div class="setting-help">Cada conversación conserva su propio modo. Cambiar este valor no modifica chats existentes.</div>
-      </div>
-      <div class="setting-group">
-        <label for="cfg-default-web-mode">Web predeterminada para chats nuevos</label>
-        <select id="cfg-default-web-mode">
-          <option value="off" selected>Desactivada</option>
-          <option value="urls">Leer URLs proporcionadas</option>
-          <option value="search">Google Search + URLs</option>
-        </select>
-        <div class="setting-help">La herramienta queda desactivada por defecto. Cada conversación puede cambiarla desde Detalles.</div>
-      </div>
-      <div class="setting-group">
-        <label for="cfg-default-sticker-mode">Stickers predeterminados para chats nuevos</label>
-        <select id="cfg-default-sticker-mode">
-          <option value="off" selected>Desactivados</option>
-          <option value="subtle">Ocasionales · máximo 1</option>
-          <option value="expressive">Expresivos · máximo 2</option>
-          <option value="roleplay">Roleplay · máximo 3</option>
-        </select>
-        <div class="setting-help">La IA solo puede invocar IDs existentes. Los archivos nunca se envían al modelo.</div>
-        <button id="btn-manage-stickers" class="storage-action" type="button">Administrar banco de stickers</button>
-      </div>
-      <div class="setting-group memory-settings-group">
-        <div class="setting-inline-head">
-          <div>
-            <label for="cfg-memory-enabled">Memoria verificable</label>
-            <div class="setting-help">Indexa hechos con evidencia literal por conversación. Los chats originales no se reescriben.</div>
-          </div>
-          <input id="cfg-memory-enabled" class="setting-checkbox" type="checkbox" checked>
+      <div class="settings-body">
+        <div class="settings-tabs" role="tablist" aria-label="Secciones de ajustes">
+          <button class="settings-tab active" type="button" role="tab" aria-selected="true" data-settings-tab="providers">Proveedores</button>
+          <button class="settings-tab" type="button" role="tab" aria-selected="false" data-settings-tab="chat">Chat</button>
+          <button class="settings-tab" type="button" role="tab" aria-selected="false" data-settings-tab="tools">Herramientas</button>
+          <button class="settings-tab" type="button" role="tab" aria-selected="false" data-settings-tab="data">Datos</button>
         </div>
-        <label for="cfg-memory-model">Modelo de memoria</label>
-        <input id="cfg-memory-model" list="memory-model-options" spellcheck="false" autocomplete="off" placeholder="Heredar el modelo del chat">
-        <datalist id="memory-model-options"></datalist>
-        <div class="setting-help">Déjalo vacío para heredar el modelo activo. Esta elección solo afecta extracción y compactación; el chat conserva su propio modelo.</div>
-      </div>
-      <div class="storage-panel">
-        <div class="storage-panel-title">Datos y recuperación</div>
-        <div class="storage-health">
-          <div class="storage-health-item"><div class="storage-health-label">Persistencia</div><div id="health-persistence" class="storage-health-value">Comprobando</div></div>
-          <div class="storage-health-item"><div class="storage-health-label">Conversaciones</div><div id="health-conversations" class="storage-health-value">—</div></div>
-          <div class="storage-health-item"><div class="storage-health-label">Adjuntos</div><div id="health-attachments" class="storage-health-value">—</div></div>
-          <div class="storage-health-item"><div class="storage-health-label">Stickers</div><div id="health-stickers" class="storage-health-value">—</div></div>
-          <div class="storage-health-item"><div class="storage-health-label">Papelera</div><div id="health-trash" class="storage-health-value">—</div></div>
-        </div>
-        <div class="storage-actions">
-          <button id="btn-export-backup" class="storage-action" type="button">Exportar respaldo</button>
-          <button id="btn-import-backup" class="storage-action" type="button">Importar respaldo</button>
-          <button id="btn-restore-trash" class="storage-action" type="button">Restaurar eliminados</button>
-          <button id="btn-restore-revision" class="storage-action" type="button">Restaurar revisión</button>
-          <button id="btn-refresh-storage" class="storage-action" type="button">Verificar ahora</button>
-        </div>
-        <input id="backup-file-input" type="file" accept="application/json,.json,.studio-backup" hidden>
-        <div id="storage-note" class="storage-note">Los chats se guardan en IndexedDB y mantienen revisiones locales recuperables. Importar nunca elimina conversaciones existentes.</div>
-      </div>
-      <button id="btn-save-settings" class="btn-new-chat" style="margin-top: 8px;">Guardar cambios</button>
-    </div>
-  </div>
+        <div class="settings-panels">
 
-  <div id="permission-mode-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="permission-mode-title">
-    <div class="modal-card permission-modal-card">
-      <div class="mobile-sheet-grip" aria-hidden="true"></div>
-      <div class="modal-title">
-        <span id="permission-mode-title">Permisos del agente</span>
-        <button id="btn-close-permission-mode" class="btn-icon" type="button" aria-label="Cerrar permisos">&times;</button>
-      </div>
-      <p class="permission-modal-intro">Elige cuánto puede hacer el agente en esta conversación.</p>
-      <div id="permission-mode-list" class="permission-mode-list" role="radiogroup" aria-label="Modo de permisos"></div>
-      <div id="permission-workspace" class="permission-workspace" hidden>
-        <div class="permission-workspace-copy">
-          <div class="permission-workspace-label">Workspace concedido</div>
-          <div id="permission-workspace-path" class="permission-workspace-path">Sin seleccionar</div>
+        <!-- TAB: PROVEEDORES -->
+        <section class="settings-panel active" data-settings-panel="providers" role="tabpanel" aria-label="Proveedores">
+          <details class="settings-accordion" data-settings-accordion="google" open>
+            <summary class="settings-accordion-summary">
+              <span class="provider-pill">Google AI Studio</span>
+              <span class="provider-status-text" id="google-status-badge">No configurada</span>
+            </summary>
+            <div class="settings-accordion-body">
+              <div class="setting-group">
+                <label for="cfg-api-key">API Key</label>
+                <input type="password" id="cfg-api-key" autocomplete="off" spellcheck="false" placeholder="Introduce tu API key de Google AI Studio">
+                <div class="setting-help">Gemini 3 y 2.5 con búsqueda, herramientas locales, razonamiento y Nano Banana. Se guarda solo en este dispositivo.</div>
+              </div>
+            </div>
+          </details>
+
+          <details class="settings-accordion" data-settings-accordion="opencode">
+            <summary class="settings-accordion-summary">
+              <span class="provider-pill">OpenCode Go</span>
+              <span class="provider-status-text" id="opencode-status-badge">No configurada</span>
+            </summary>
+            <div class="settings-accordion-body">
+              <div class="setting-group">
+                <label for="cfg-opencode-base-url">Endpoint Base URL</label>
+                <input type="url" id="cfg-opencode-base-url" spellcheck="false" placeholder="https://opencode.ai/inference/go/openai/v1" value="https://opencode.ai/inference/go/openai/v1">
+              </div>
+              <div class="setting-group">
+                <label for="cfg-opencode-api-key">API Key</label>
+                <input type="password" id="cfg-opencode-api-key" autocomplete="off" spellcheck="false" placeholder="Introduce tu API key de OpenCode Go">
+                <div class="setting-help">DeepSeek R1/V3, Qwen Coder, GLM-4, Kimi K1.5 y MiniMax.</div>
+              </div>
+              <div class="provider-actions-row">
+                <button id="btn-check-opencode-usage" class="storage-action" type="button">Comprobar estado</button>
+                <button id="btn-sync-opencode-models" class="storage-action" type="button">Sincronizar modelos</button>
+              </div>
+              <div id="opencode-usage-status" class="setting-help" style="font-family: monospace;"></div>
+            </div>
+          </details>
+
+          <details class="settings-accordion" data-settings-accordion="cloudflare">
+            <summary class="settings-accordion-summary">
+              <span class="provider-pill">Cloudflare Workers AI</span>
+              <span class="provider-status-text" id="cf-status-badge">No configurado</span>
+            </summary>
+            <div class="settings-accordion-body">
+              <div class="setting-group">
+                <label for="cfg-cf-account-id">Account ID</label>
+                <input type="text" id="cfg-cf-account-id" spellcheck="false" autocomplete="off" placeholder="32 caracteres hex (Workers AI → Use REST API)">
+                <div class="setting-help">Free tier: 10.000 neurons/día. FLUX.1 schnell para escenas; FLUX.2 klein 4B para personajes con referencias.</div>
+              </div>
+              <div class="setting-group">
+                <label for="cfg-cf-api-token">API Token</label>
+                <input type="password" id="cfg-cf-api-token" autocomplete="off" spellcheck="false" placeholder="Token con permisos Workers AI Read + Edit">
+                <div class="setting-help">Se guarda solo en este dispositivo y no se incluye en los respaldos.</div>
+              </div>
+              <details class="settings-subdetails">
+                <summary>Avanzado</summary>
+                <div class="setting-group">
+                  <label for="cfg-cf-api-base">API base</label>
+                  <input type="url" id="cfg-cf-api-base" spellcheck="false" autocomplete="off" placeholder="Automático (proxy local en dev; Worker proxy en producción)">
+                  <div class="setting-help">api.cloudflare.com bloquea navegadores (CORS). En desarrollo se usa el proxy de Vite; para la PWA desplegada, la URL de tu proxy Worker (scripts/cf-proxy-worker.js).</div>
+                </div>
+              </details>
+              <div class="provider-actions-row">
+                <button id="btn-test-cf-image" class="storage-action" type="button">Probar generación</button>
+              </div>
+              <div id="cf-test-status" class="setting-help" style="font-family: monospace;"></div>
+            </div>
+          </details>
+        </section>
+
+        <!-- TAB: CHAT -->
+        <section class="settings-panel" data-settings-panel="chat" role="tabpanel" aria-label="Chat">
+          <div class="settings-grid">
+            <div class="setting-group">
+              <label for="cfg-default-chat-mode">Modo predeterminado</label>
+              <select id="cfg-default-chat-mode">
+                <option value="study" selected>Estudio y análisis riguroso</option>
+                <option value="roleplay">Roleplay e inmersión</option>
+                <option value="casual">Conversación casual</option>
+              </select>
+            </div>
+          </div>
+          <div class="setting-group">
+            <label for="cfg-temp">Temperatura predeterminada: <span id="temp-val-label">0.7</span></label>
+            <input type="range" id="cfg-temp" min="0" max="2" step="0.05" value="0.7">
+          </div>
+          <details class="settings-accordion" data-settings-accordion="prompts">
+            <summary class="settings-accordion-summary">
+              <span>Prompts predeterminados</span>
+              <span class="settings-accordion-hint">chats nuevos</span>
+            </summary>
+            <div class="settings-accordion-body">
+              <div class="setting-group">
+                <label for="cfg-internal-system-prompt">Prompt interno</label>
+                <textarea id="cfg-internal-system-prompt" rows="6" maxlength="50000" spellcheck="false" placeholder="Instrucciones base predeterminadas..."></textarea>
+                <button id="btn-reset-cfg-internal-prompt" class="btn-ghost" type="button">Restaurar plantilla base</button>
+              </div>
+              <div class="setting-group">
+                <label for="cfg-system-prompt">Instrucción adicional</label>
+                <textarea id="cfg-system-prompt" rows="3" placeholder="Instrucción complementaria para nuevas conversaciones (opcional)..."></textarea>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- TAB: HERRAMIENTAS -->
+        <section class="settings-panel" data-settings-panel="tools" role="tabpanel" aria-label="Herramientas">
+          <div class="settings-grid">
+            <div class="setting-group">
+              <label for="cfg-default-web-mode">Web predeterminada</label>
+              <select id="cfg-default-web-mode">
+                <option value="off" selected>Desactivada</option>
+                <option value="urls">Leer URLs proporcionadas</option>
+                <option value="search">Google Search + URLs</option>
+              </select>
+            </div>
+            <div class="setting-group">
+              <label for="cfg-default-sticker-mode">Stickers predeterminados</label>
+              <select id="cfg-default-sticker-mode">
+                <option value="off" selected>Desactivados</option>
+                <option value="subtle">Ocasionales · máximo 1</option>
+                <option value="expressive">Expresivos · máximo 2</option>
+                <option value="roleplay">Roleplay · máximo 3</option>
+              </select>
+            </div>
+            <div class="setting-group">
+              <label for="cfg-default-image-mode">Ilustraciones predeterminadas</label>
+              <select id="cfg-default-image-mode">
+                <option value="off" selected>Desactivadas</option>
+                <option value="occasional">Ocasional · 1 por respuesta</option>
+                <option value="narrative">Narrativa · 2 por respuesta</option>
+                <option value="cinematic">Cinematográfica · 3 por respuesta</option>
+              </select>
+            </div>
+          </div>
+          <div class="setting-help">Cada conversación conserva su propio modo y puede cambiarlo desde Detalles.</div>
+          <div class="provider-actions-row">
+            <button id="btn-manage-stickers" class="storage-action" type="button">Administrar banco de stickers</button>
+          </div>
+        </section>
+
+        <!-- TAB: DATOS -->
+        <section class="settings-panel" data-settings-panel="data" role="tabpanel" aria-label="Datos">
+          <details class="settings-accordion" data-settings-accordion="memory" open>
+            <summary class="settings-accordion-summary">
+              <span>Memoria verificable</span>
+              <span class="settings-accordion-hint">índice derivado</span>
+            </summary>
+            <div class="settings-accordion-body">
+              <div class="setting-group memory-settings-group">
+                <div class="setting-inline-head">
+                  <div>
+                    <label for="cfg-memory-enabled">Activar memoria</label>
+                    <div class="setting-help">Indexa hechos con evidencia literal por conversación. Los chats originales no se reescriben.</div>
+                  </div>
+                  <input id="cfg-memory-enabled" class="setting-checkbox" type="checkbox" checked>
+                </div>
+                <label for="cfg-memory-model">Modelo de memoria</label>
+                <input id="cfg-memory-model" list="memory-model-options" spellcheck="false" autocomplete="off" placeholder="Heredar el modelo del chat">
+                <datalist id="memory-model-options"></datalist>
+                <div class="setting-help">Vacío = hereda el modelo activo. Solo afecta extracción y compactación.</div>
+              </div>
+            </div>
+          </details>
+
+          <div class="storage-panel">
+            <div class="storage-panel-title">Datos y recuperación</div>
+            <div class="storage-health">
+              <div class="storage-health-item"><div class="storage-health-label">Persistencia</div><div id="health-persistence" class="storage-health-value">Comprobando</div></div>
+              <div class="storage-health-item"><div class="storage-health-label">Conversaciones</div><div id="health-conversations" class="storage-health-value">—</div></div>
+              <div class="storage-health-item"><div class="storage-health-label">Adjuntos</div><div id="health-attachments" class="storage-health-value">—</div></div>
+              <div class="storage-health-item"><div class="storage-health-label">Stickers</div><div id="health-stickers" class="storage-health-value">—</div></div>
+              <div class="storage-health-item"><div class="storage-health-label">Papelera</div><div id="health-trash" class="storage-health-value">—</div></div>
+            </div>
+            <div class="storage-actions">
+              <button id="btn-export-backup" class="storage-action" type="button">Exportar respaldo</button>
+              <button id="btn-import-backup" class="storage-action" type="button">Importar respaldo</button>
+              <button id="btn-restore-trash" class="storage-action" type="button">Restaurar eliminados</button>
+              <button id="btn-restore-revision" class="storage-action" type="button">Restaurar revisión</button>
+              <button id="btn-refresh-storage" class="storage-action" type="button">Verificar ahora</button>
+            </div>
+            <input id="backup-file-input" type="file" accept="application/json,.json,.studio-backup" hidden>
+            <div id="storage-note" class="storage-note">Los chats se guardan en IndexedDB con revisiones recuperables. Importar nunca elimina conversaciones existentes.</div>
+          </div>
+        </section>
         </div>
-        <button id="btn-select-workspace" class="permission-workspace-button" type="button">Seleccionar carpeta</button>
       </div>
-      <div id="permission-policy-note" class="permission-policy-note"></div>
+      <div class="settings-footer">
+        <button id="btn-save-settings" class="btn-new-chat">Guardar cambios</button>
+      </div>
     </div>
   </div>
 
@@ -668,6 +1027,6 @@
 
   <div id="app-toast" class="app-toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=25"></script>
+  <script type="module" src="./app.js?v=26"></script>
 </body>
 </html>

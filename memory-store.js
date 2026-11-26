@@ -1,4 +1,4 @@
-import { assertionTerms } from "./memory-core.js";
+import { assertionTerms, MEMORY_STATUSES } from "./memory-core.js";
 
 const MEMORY_STORE_NAMES = Object.freeze([
   "memorySources", "memoryAssertions", "memoryPostings", "memoryJobs", "memorySnapshots", "memoryMeta"
@@ -81,6 +81,19 @@ class MemoryStore {
       .objectStore("memorySources").index("chatMessage").getAll(IDBKeyRange.only([chatId, messageId])), []);
   }
 
+  async supersedeActiveStateKey(assertionsStore, chatId, stateKey, replacementId, now) {
+    if (!stateKey) return;
+    const priorState = await requestPromise(assertionsStore.index("stateKey").getAll(IDBKeyRange.only([chatId, stateKey])), []);
+    for (const prior of priorState) {
+      if (prior.assertionId === replacementId || prior.visibility !== "active" || prior.stateStatus !== "active") continue;
+      prior.visibility = "hidden";
+      prior.stateStatus = "superseded";
+      prior.supersededBy = replacementId;
+      prior.updatedAt = now;
+      assertionsStore.put(prior);
+    }
+  }
+
   async stageSource(source, provisionalAssertions = []) {
     if (!this.ready || !source?.sourceId) return false;
     const now = new Date().toISOString();
@@ -113,11 +126,16 @@ class MemoryStore {
     }
 
     const current = existingVersions.find(item => item.sourceId === source.sourceId);
-    const shouldStage = !current || current.status === "superseded";
+    // A blocked source (terminally failed extraction) is re-staged like a
+    // superseded one: retryFailedJobs or the next observe can reactivate it.
+    const shouldStage = !current || current.status === "superseded" || current.status === "blocked";
     sources.put({ ...source, status: current?.status === "complete" ? "complete" : "pending", createdAt: current?.createdAt || source.createdAt });
 
     if (shouldStage) {
       for (const assertion of provisionalAssertions) {
+        if (assertion.stateKey && assertion.stateStatus === "active") {
+          await this.supersedeActiveStateKey(assertions, assertion.chatId, assertion.stateKey, assertion.assertionId, now);
+        }
         assertions.put(assertion);
         for (const term of assertionTerms(assertion)) {
           postings.put({
@@ -167,15 +185,7 @@ class MemoryStore {
     }
     for (const assertion of extractedAssertions) {
       if (assertion.stateKey && assertion.stateStatus === "active") {
-        const priorState = await requestPromise(assertions.index("stateKey").getAll(IDBKeyRange.only([assertion.chatId, assertion.stateKey])), []);
-        for (const prior of priorState) {
-          if (prior.assertionId === assertion.assertionId || prior.visibility !== "active" || prior.stateStatus !== "active") continue;
-          prior.visibility = "hidden";
-          prior.stateStatus = "superseded";
-          prior.supersededBy = assertion.assertionId;
-          prior.updatedAt = now;
-          assertions.put(prior);
-        }
+        await this.supersedeActiveStateKey(assertions, assertion.chatId, assertion.stateKey, assertion.assertionId, now);
       }
       assertions.put(assertion);
       for (const term of assertionTerms(assertion)) {
@@ -207,14 +217,22 @@ class MemoryStore {
     return true;
   }
 
-  async leaseNextJob({ leaseMs = 5 * 60 * 1000 } = {}) {
+  async leaseNextJob({ chatId = null, leaseMs = 5 * 60 * 1000 } = {}) {
     if (!this.ready) return null;
     const now = Date.now();
     const tx = this.db.transaction("memoryJobs", "readwrite", { durability: "strict" });
     const store = tx.objectStore("memoryJobs");
     const jobs = await requestPromise(store.getAll(), []);
+    // Opportunistic pruning: completed jobs are inert history; without this
+    // the job store grows without bound for the lifetime of a chat index.
+    for (const job of jobs) {
+      if (job.state === "complete" && now - new Date(job.updatedAt || 0).getTime() > 30 * 24 * 60 * 60 * 1000) {
+        store.delete(job.jobId);
+      }
+    }
     const candidate = jobs
       .filter(job => (
+        (!chatId || job.chatId === chatId) &&
         (job.state === "pending" || job.state === "retry" || (job.state === "running" && Number(job.leaseUntil || 0) <= now)) &&
         Number(job.availableAt || 0) <= now
       ))
@@ -237,17 +255,39 @@ class MemoryStore {
     const attempts = Number(job.attempts || 1);
     const backoffMs = Math.min(60 * 60 * 1000, 30_000 * (2 ** Math.max(0, attempts - 1)));
     const terminal = blocked || attempts >= 5;
+    const now = new Date().toISOString();
     const updated = {
       ...job,
       state: terminal ? "blocked" : "retry",
       leaseUntil: 0,
       availableAt: terminal ? Number.MAX_SAFE_INTEGER : Date.now() + backoffMs,
       lastError: String(error?.message || error || "unknown_error").slice(0, 800),
-      updatedAt: new Date().toISOString()
+      updatedAt: now
     };
-    const tx = this.db.transaction(["memoryJobs", "memoryMeta"], "readwrite");
+    const tx = this.db.transaction(["memoryJobs", "memoryMeta", "memorySources", "memoryAssertions", "memoryPostings"], "readwrite");
     tx.objectStore("memoryJobs").put(updated);
     tx.objectStore("memoryMeta").put({ key: "lastError", value: updated.lastError, at: updated.updatedAt, sourceId: job.sourceId });
+    if (terminal) {
+      // A terminally blocked source will never reach model validation.
+      // Its provisional (regex-origin) assertions must not survive as de
+      // facto memory: purge them with their postings and mark the source
+      // so a later re-stage or retryFailedJobs can reactivate extraction.
+      const sources = tx.objectStore("memorySources");
+      const assertions = tx.objectStore("memoryAssertions");
+      const postings = tx.objectStore("memoryPostings");
+      const source = await requestPromise(sources.get(job.sourceId));
+      if (source && source.status === "pending") {
+        source.status = "blocked";
+        source.updatedAt = now;
+        sources.put(source);
+      }
+      const stale = await requestPromise(assertions.index("sourceId").getAll(IDBKeyRange.only(job.sourceId)), []);
+      for (const item of stale) {
+        const itemPostings = await requestPromise(postings.index("assertionId").getAll(IDBKeyRange.only(item.assertionId)), []);
+        itemPostings.forEach(posting => postings.delete(posting.postingId));
+        assertions.delete(item.assertionId);
+      }
+    }
     await transactionPromise(tx);
     return true;
   }
@@ -458,9 +498,30 @@ class MemoryStore {
       const store = tx.objectStore(name);
       for (const record of bundle[name]) {
         if (!record || typeof record !== "object") continue;
-        const value = name === "memoryJobs" && record.state === "running"
-          ? { ...record, state: "retry", leaseUntil: 0, availableAt: Date.now(), updatedAt: new Date().toISOString() }
-          : record;
+        let value = record;
+        if (name === "memoryJobs" && record.state === "running") {
+          value = { ...record, state: "retry", leaseUntil: 0, availableAt: Date.now(), updatedAt: new Date().toISOString() };
+        }
+        if (name === "memoryAssertions") {
+          // Imported records are untrusted input. Strip ranking fields no
+          // legit code path ever sets (pinned), clamp numeric weights and
+          // normalize enums so a crafted backup cannot hijack retrieval.
+          // Literal-evidence revalidation happens at the import call site
+          // (sanitizeImportedMemoryBundle) where message content is available.
+          const { pinned, ...rest } = record;
+          void pinned;
+          value = {
+            ...rest,
+            salience: Math.max(0, Math.min(1, Number(record.salience ?? 0.5))),
+            confidence: Math.max(0, Math.min(1, Number(record.confidence ?? 0.5))),
+            visibility: record.visibility === "active" ? "active" : "hidden",
+            stateStatus: MEMORY_STATUSES.has(record.stateStatus) ? record.stateStatus : "active",
+            evidence: String(record.evidence || "").slice(0, 500),
+            statement: String(record.statement || record.evidence || "").slice(0, 500),
+            entities: Array.isArray(record.entities) ? record.entities.slice(0, 12).map(String) : [],
+            aliases: Array.isArray(record.aliases) ? record.aliases.slice(0, 12).map(String) : []
+          };
+        }
         store.put(value);
         imported++;
       }

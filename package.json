@@ -6,13 +6,16 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420",
     "build": "vite build && node scripts/copy-static.mjs",
-    "test": "node scripts/test-app-config.mjs && node scripts/test-agent-runtime.mjs && node scripts/test-web-tools.mjs && node scripts/test-sticker-system.mjs && node scripts/test-token-telemetry.mjs && node scripts/test-context-compaction.mjs && node scripts/test-storage-manager.mjs && node scripts/test-memory-v2.mjs",
+    "test": "node scripts/test-app-config.mjs && node scripts/test-agent-runtime.mjs && node scripts/test-web-tools.mjs && node scripts/test-sticker-system.mjs && node scripts/test-token-telemetry.mjs && node scripts/test-context-compaction.mjs && node scripts/test-storage-manager.mjs && node scripts/test-memory-v2.mjs && node scripts/test-dil-engine.mjs && node scripts/test-artifact-engine.mjs && node scripts/test-opencode-provider.mjs && node scripts/test-image-engine.mjs",
     "native": "tauri dev",
     "native:build": "tauri build"
   },
   "dependencies": {
     "@tauri-apps/plugin-dialog": "^2.8.1",
-    "dompurify": "^3.2.6"
+    "dompurify": "^3.2.6",
+    "highlight.js": "^11.12.0",
+    "lucide": "^1.78.0",
+    "mermaid": "^12.3.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.8.5",

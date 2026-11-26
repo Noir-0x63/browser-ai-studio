@@ -1,0 +1,482 @@
+/**
+ * Reverie Studio - DIL (Declarative Interface Layer) Styles
+ * Pure Monochromatic Theme strictly aligned with Reverie design tokens:
+ * --bg-root: #0a0a0d | --bg-card: #121217 | --border-subtle: #1e1e26
+ * --text-main: #f0f0f5 | --text-muted: #888896 | --text-faint: #525260
+ */
+
+/* === LAYOUT CONTAINERS === */
+.dil-box {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-card, #121217);
+  position: relative;
+  box-sizing: border-box;
+  margin: 12px 0;
+}
+
+.dil-card {
+  background: var(--bg-surface, #141419);
+  border: 1px solid var(--border-subtle, #1e1e26);
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin: 14px 0;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+.dil-border {
+  border: 1px solid var(--border-subtle, #1e1e26);
+}
+
+.dil-radius-sm { border-radius: 6px; }
+.dil-radius-md { border-radius: 9px; }
+.dil-radius-lg { border-radius: 12px; }
+.dil-radius-xl { border-radius: 16px; }
+.dil-radius-full { border-radius: 9999px; }
+
+.dil-p-1 { padding: 6px 8px; }
+.dil-p-2 { padding: 10px 12px; }
+.dil-p-3 { padding: 14px 16px; }
+.dil-p-4 { padding: 20px 22px; }
+
+.dil-gap-1 { gap: 6px; }
+.dil-gap-2 { gap: 10px; }
+.dil-gap-3 { gap: 14px; }
+.dil-gap-4 { gap: 20px; }
+
+.dil-row {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: var(--dil-gap, 10px);
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.dil-row > .dil-card,
+.dil-row > .dil-box,
+.dil-row > .dil-col,
+.dil-row > .dil-grid-item {
+  flex: 1 1 0px;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dil-col {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: 100%;
+}
+
+.dil-justify-between { justify-content: space-between; }
+.dil-justify-center { justify-content: center; }
+.dil-justify-start { justify-content: flex-start; }
+.dil-justify-end { justify-content: flex-end; }
+.dil-justify-around { justify-content: space-around; }
+
+.dil-align-stretch { align-items: stretch; }
+.dil-align-center { align-items: center; }
+.dil-align-start { align-items: flex-start; }
+.dil-align-end { align-items: flex-end; }
+
+/* Grid Layout */
+.dil-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--dil-cols, 2), minmax(0, 1fr));
+  gap: var(--dil-gap, 12px);
+  margin: 14px 0;
+  width: 100%;
+  box-sizing: border-box;
+  align-items: stretch;
+}
+
+.dil-grid-item {
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Enforce strict symmetry across all cards and boxes inside grids or grid-items */
+.dil-grid > .dil-card,
+.dil-grid > .dil-box,
+.dil-grid-item > .dil-card,
+.dil-grid-item > .dil-box {
+  height: 100%;
+  margin: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Baseline alignment for card footers and badges across neighboring cards */
+.dil-card > .dil-badge:last-child,
+.dil-box > .dil-badge:last-child,
+.dil-card > :nth-child(n+3):last-child,
+.dil-box > :nth-child(n+3):last-child {
+  margin-top: auto;
+  padding-top: 10px;
+}
+
+@media (max-width: 640px) {
+  .dil-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+/* === MICRO COMPONENTS === */
+.dil-divider {
+  border: none;
+  border-top: 1px solid var(--border-subtle, #1e1e26);
+  margin: 12px 0;
+  width: 100%;
+}
+
+.dil-divider-subtle {
+  border-top-color: rgba(255, 255, 255, 0.05);
+}
+
+.dil-divider-strong {
+  border-top-color: rgba(255, 255, 255, 0.14);
+}
+
+.dil-spacer {
+  width: 100%;
+}
+.dil-spacer-sm { height: 8px; }
+.dil-spacer-md { height: 16px; }
+.dil-spacer-lg { height: 28px; }
+
+.dil-title {
+  font-weight: 600;
+  color: var(--text-main, #f0f0f5);
+  letter-spacing: -0.01em;
+  margin: 4px 0;
+}
+.dil-title-sm { font-size: 13px; }
+.dil-title-md { font-size: 15px; }
+.dil-title-lg { font-size: 17px; }
+.dil-title-xl { font-size: 21px; font-weight: 700; }
+.dil-title-2xl { font-size: 26px; font-weight: 700; }
+
+.dil-caption {
+  font-size: 11.5px;
+  color: var(--text-muted, #888896);
+  margin-top: 3px;
+  line-height: 1.45;
+}
+
+.dil-text {
+  font-size: 13.5px;
+  color: var(--text-main, #f0f0f5);
+}
+.dil-weight-medium { font-weight: 500; }
+.dil-weight-bold { font-weight: 600; }
+
+/* === MONOCHROMATIC REVERIE BADGES === */
+.dil-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2.5px 8.5px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 5px;
+  line-height: 1.25;
+  white-space: nowrap;
+  background: #181822;
+  border: 1px solid #282836;
+  color: #dedee8;
+}
+
+.dil-badge-subtle {
+  background: #121218;
+  border-color: #1e1e28;
+  color: #787888;
+}
+
+.dil-badge-info, .dil-badge-blue {
+  background: #1c1c28;
+  border-color: #34344c;
+  color: #f0f0f5;
+}
+
+.dil-badge-success, .dil-badge-green {
+  background: #181c19;
+  border-color: #26332a;
+  color: #d6e2d8;
+}
+
+.dil-badge-warning, .dil-badge-amber {
+  background: #1c1b16;
+  border-color: #343022;
+  color: #e2dcce;
+}
+
+.dil-badge-alert, .dil-badge-error, .dil-badge-red {
+  background: #201718;
+  border-color: #382426;
+  color: #e2cecf;
+}
+
+.dil-badge-purple {
+  background: #1b1722;
+  border-color: #30263c;
+  color: #ded4ea;
+}
+
+/* === CONNECTED LISTS === */
+.dil-list {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  margin: 16px 0;
+  padding-left: 28px;
+  counter-reset: dil-step-counter;
+}
+
+.dil-list::before {
+  content: "";
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  left: 10px;
+  width: 2px;
+  background: #252532;
+}
+
+.dil-list-connector-dashed::before {
+  border-left: 2px dashed #343446;
+  background: transparent;
+}
+
+.dil-list-item {
+  position: relative;
+  margin-bottom: 18px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-main, #f0f0f5);
+}
+
+.dil-list-item:last-child {
+  margin-bottom: 0;
+}
+
+.dil-list-marker-number .dil-list-item::before {
+  counter-increment: dil-step-counter;
+  content: counter(dil-step-counter);
+  position: absolute;
+  left: -28px;
+  top: 1px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #181822;
+  border: 1px solid #323244;
+  color: #f0f0f5;
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+}
+
+.dil-list-marker-bullet .dil-list-item::before {
+  content: "";
+  position: absolute;
+  left: -23px;
+  top: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f0f0f5;
+  border: 2px solid #0a0a0d;
+  z-index: 2;
+}
+
+/* === INTERACTIVE SLIDERS AND CONTROLS (MONOCHROMATIC) === */
+.dil-slider-control {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #141419;
+  border: 1px solid var(--border-subtle, #1e1e26);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 10px 0;
+}
+
+.dil-slider {
+  flex: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: #22222d;
+  outline: none;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.dil-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #f0f0f5;
+  cursor: pointer;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.25);
+  border: 2px solid #0a0a0d;
+  transition: transform 0.1s, box-shadow 0.1s;
+}
+
+.dil-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  box-shadow: 0 0 14px rgba(255, 255, 255, 0.45);
+}
+
+.dil-slider-bubble {
+  min-width: 44px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #f0f0f5;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.dil-bind-expr {
+  font-weight: 600;
+  color: #f0f0f5;
+  font-variant-numeric: tabular-nums;
+}
+
+/* === CHART COMPONENT (MONOCHROMATIC EDITORIAL) === */
+.dil-chart-wrapper {
+  background: #0f0f14;
+  border: 1px solid var(--border-subtle, #1e1e26);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin: 14px 0;
+  overflow: hidden;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+}
+
+.dil-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.dil-chart-error {
+  padding: 12px 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #b0b0be;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+/* === MERMAID DIAGRAMS (MONOCHROMATIC & CONSTRAINED) === */
+.mermaid-diagram {
+  background: #0c0c10;
+  border: 1px solid var(--border-subtle, #1e1e26);
+  border-radius: 10px;
+  padding: 16px;
+  margin: 14px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-height: 480px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.mermaid-diagram svg {
+  max-width: 100% !important;
+  max-height: 440px !important;
+  height: auto !important;
+  filter: grayscale(100%) contrast(105%);
+}
+
+/* === NATIVE SVG WRAPPER === */
+.dil-svg-wrapper {
+  background: #0c0c10;
+  border: 1px solid var(--border-subtle, #1e1e26);
+  border-radius: 10px;
+  padding: 16px;
+  margin: 14px 0;
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.dil-svg-wrapper svg,
+.message-content svg:not(.dil-chart-svg):not(.lucide) {
+  max-width: 100% !important;
+  height: auto !important;
+  filter: grayscale(100%) contrast(105%);
+}
+
+/* === ASYNC IMAGE CARDS (MONOCHROMATIC) === */
+.dil-async-image-card {
+  background: #111116;
+  border: 1px solid var(--border-subtle, #1e1e26);
+  border-radius: 10px;
+  overflow: hidden;
+  margin: 14px 0;
+}
+
+.dil-async-image-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: #15151c;
+  border-bottom: 1px solid #1e1e28;
+  font-size: 11px;
+}
+
+.dil-async-badge {
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: #dedee8;
+  text-transform: uppercase;
+}
+
+.dil-async-query {
+  color: var(--text-faint, #646476);
+  font-style: italic;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dil-async-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: linear-gradient(180deg, #111116, #09090d);
+  color: #555566;
+  font-size: 12px;
+  padding: 24px;
+}
+
+.dil-icon {
+  display: inline-block;
+  vertical-align: middle;
+  stroke-width: 2px;
+  color: currentColor;
+}

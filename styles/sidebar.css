@@ -170,10 +170,23 @@
       display: none;
       flex-direction: column;
       overflow: hidden;
+      opacity: 0;
+      transform: translateY(-6px) scale(0.98);
+      transform-origin: top center;
+      transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), display 0.18s allow-discrete;
     }
 
     .custom-select-wrap.open .custom-dropdown-menu {
       display: flex;
+      opacity: 1;
+      transform: none;
+    }
+
+    @starting-style {
+      .custom-select-wrap.open .custom-dropdown-menu {
+        opacity: 0;
+        transform: translateY(-6px) scale(0.98);
+      }
     }
 
     .dropdown-search {
@@ -259,6 +272,32 @@
       font-weight: 600;
     }
 
+    .sidebar-search-wrap {
+      padding: 0 10px 8px 10px;
+    }
+
+    .sidebar-search-input {
+      width: 100%;
+      background: #111116;
+      border: 1px solid var(--border-subtle, #1e1e26);
+      border-radius: 7px;
+      padding: 6px 10px;
+      font-size: 12px;
+      color: var(--text-main, #f0f0f5);
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .sidebar-search-input:focus {
+      border-color: var(--border-active, #38384c);
+      background: #15151c;
+    }
+
+    .sidebar-search-input::placeholder {
+      color: var(--text-faint, #606070);
+    }
+
     .chat-list {
       flex: 1;
       overflow-y: auto;
@@ -271,6 +310,7 @@
     .chat-item {
       display: flex;
       align-items: center;
+      gap: 6px;
       justify-content: space-between;
       padding: 9px 12px;
       border-radius: 8px;
@@ -291,11 +331,73 @@
       font-weight: 500;
     }
 
+    .chat-item-pin {
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      color: #d8c891;
+      opacity: 0.9;
+      margin-right: 1px;
+    }
+
     .chat-item-title {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
       flex: 1;
+      min-width: 0;
+    }
+
+    .chat-item-rename {
+      flex: 1;
+      min-width: 0;
+      background: #0d0d12;
+      border: 1px solid var(--border-active);
+      border-radius: 6px;
+      color: var(--text-main);
+      font-family: inherit;
+      font-size: 13px;
+      padding: 3px 7px;
+      outline: none;
+    }
+
+    .chat-item-menu-btn {
+      opacity: 0;
+      flex: 0 0 auto;
+      background: none;
+      border: none;
+      color: var(--text-faint);
+      cursor: pointer;
+      padding: 2px 5px;
+      font-size: 15px;
+      line-height: 1;
+      border-radius: 4px;
+      transition: opacity 0.15s, color 0.15s, background 0.15s;
+    }
+
+    .chat-item:hover .chat-item-menu-btn,
+    .chat-item.active .chat-item-menu-btn,
+    .chat-item-menu-btn:focus-visible {
+      opacity: 1;
+    }
+
+    .chat-item-menu-btn:hover {
+      color: var(--text-main);
+      background: #23232d;
+    }
+
+    .chat-row-menu {
+      position: fixed;
+      z-index: 4000;
+    }
+
+    .chat-row-menu .custom-select-option.danger {
+      color: #ff8c92;
+    }
+
+    .chat-row-menu .custom-select-option.danger:hover {
+      background: rgba(255, 107, 107, 0.12);
+      color: #ff9b9b;
     }
 
     .chat-item-del {

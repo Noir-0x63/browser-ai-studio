@@ -88,6 +88,14 @@ function inferLocalKind(sentence) {
   return null;
 }
 
+function inferLocalStateKey(kind) {
+  // Mutable identity facts must supersede earlier values instead of
+  // coexisting. Preferences, constraints and goals legitimately coexist,
+  // so only the name fact gets a state key in the local extractor.
+  if (kind === "profile") return "profile:name";
+  return null;
+}
+
 function createAssertionId(sourceId, index, evidence) {
   let hash = 2166136261;
   for (const character of String(evidence || "")) {
@@ -118,7 +126,7 @@ function extractLocalAssertions(source, message, { max = 4 } = {}) {
       aliases: [],
       salience: kind === "constraint" || kind === "decision" ? 0.85 : 0.65,
       visibility: "active",
-      stateKey: null,
+      stateKey: inferLocalStateKey(kind),
       stateStatus: "active",
       confidence: 0.55,
       origin: "local",
@@ -205,8 +213,16 @@ function scoreMemoryAssertion(assertion, query, now = Date.now()) {
   const recency = Math.max(0, 1 - ageMs / (1000 * 60 * 60 * 24 * 180));
   const statusBoost = assertion.stateStatus === "active" ? 1 : assertion.stateStatus === "resolved" ? -0.5 : 0;
   const pinnedBoost = assertion.pinned ? 4 : 0;
-  return overlap * 1.35 + entityBoost + phraseBoost + Number(assertion.salience || 0) * 1.8 + recency * 0.7 + statusBoost + pinnedBoost;
+  // Model-role evidence is an injection persistence amplifier: a poisoned
+  // turn (e.g. via untrusted web content) would otherwise replay on every
+  // later turn at full priority. Deprioritize it below user-origin facts.
+  const rolePenalty = assertion.sourceRole === "model" ? -1.2 : 0;
+  return overlap * 1.35 + entityBoost + phraseBoost + Number(assertion.salience || 0) * 1.8 + recency * 0.7 + statusBoost + pinnedBoost + rolePenalty;
 }
+
+// Per-item wrapper overhead in buildMemoryContextBlock: opening/closing
+// tags, kind, role and date attributes around every evidence quote.
+const MEMORY_ITEM_WRAPPER_CHARS = 220;
 
 function selectMemoryAssertions(assertions, query, { maxItems = 10, tokenBudget = 1200 } = {}) {
   const scored = (assertions || [])
@@ -219,8 +235,10 @@ function selectMemoryAssertions(assertions, query, { maxItems = 10, tokenBudget 
   for (const item of scored) {
     const fingerprint = normalizeMemoryText(item.assertion.evidence);
     if (!fingerprint || seenEvidence.has(fingerprint)) continue;
-    const itemTokens = Math.ceil((item.assertion.evidence.length + 80) / 4);
-    if (selected.length && estimatedTokens + itemTokens > tokenBudget) continue;
+    const itemTokens = Math.ceil((item.assertion.evidence.length + MEMORY_ITEM_WRAPPER_CHARS) / 4);
+    // The budget applies to the first item too: a single oversized quote
+    // must not bypass the retrieval bound.
+    if (estimatedTokens + itemTokens > tokenBudget) continue;
     selected.push({ ...item.assertion, score: item.score });
     seenEvidence.add(fingerprint);
     estimatedTokens += itemTokens;
@@ -260,6 +278,7 @@ function injectMemoryContext(contents, block) {
 
 export {
   MEMORY_KINDS,
+  MEMORY_STATUSES,
   assertionTerms,
   buildMemoryContextBlock,
   buildMemorySource,

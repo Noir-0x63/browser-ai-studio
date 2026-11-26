@@ -58,6 +58,19 @@ function extractionInstruction(sources) {
   ].join("\n");
 }
 
+/**
+ * Extraction is Gemini-specific (hardcoded endpoint + responseJsonSchema).
+ * Only these model families satisfy both requirements. Anything else —
+ * notably OpenCode Go ids inherited from the active chat model — must be
+ * rejected before it reaches the API, or jobs silently die as blocked.
+ */
+const EXTRACTION_CAPABLE_PATTERN = /^gemini-(?:2\.5|3)(?:[.\-]|$)/i;
+
+export function isExtractionCapableModel(modelName = "") {
+  const clean = String(modelName || "").replace(/^models\//i, "").trim();
+  return clean === "test-model" || EXTRACTION_CAPABLE_PATTERN.test(clean);
+}
+
 function splitMemoryContent(value, targetSize = 24_000) {
   const text = String(value || "");
   if (text.length <= targetSize) return [text];
@@ -126,7 +139,15 @@ class MemoryPipeline {
       const provisional = extractLocalAssertions(source, message);
       if (await this.store.stageSource(source, provisional)) staged++;
     }
-    await this.store.markMissingMessages(chat.id, activeIds);
+    // Guard against stale in-memory snapshots (another tab may have imported
+    // or extended the chat): if the persisted conversation is newer than the
+    // observed one, do not mark its newer sources as missing.
+    const persisted = await this.storage?.getConversation?.(chat.id, true).catch(() => null);
+    const observedIsFresh = !persisted?.updatedAt || !chat.updatedAt ||
+      new Date(persisted.updatedAt) <= new Date(chat.updatedAt);
+    if (observedIsFresh) {
+      await this.store.markMissingMessages(chat.id, activeIds);
+    }
     this.onStatus(await this.store.getStats(chat.id));
     if (staged) this.schedule(1200);
     return { staged };
@@ -145,16 +166,24 @@ class MemoryPipeline {
     const apiKey = String(this.getApiKey() || "").trim();
     const model = String(this.getModel() || "").replace(/^models\//, "").trim();
     if (!apiKey || !model) return;
+    if (!isExtractionCapableModel(model)) {
+      console.warn("[Memory] El modelo de memoria no es capaz de extracción (se requiere Gemini 2.5 o 3):", model);
+      return;
+    }
     this.running = true;
     try {
       for (let batchIndex = 0; batchIndex < maxBatches; batchIndex++) {
-        const leased = [];
-        for (let index = 0; index < 6; index++) {
-          const job = await this.store.leaseNextJob();
+        // Batches are scoped to a single conversation: mixing sources from
+        // different chats in one extraction request would violate the
+        // per-conversation isolation premise that retrieval guarantees.
+        const first = await this.store.leaseNextJob();
+        if (!first) break;
+        const leased = [first];
+        for (let index = 1; index < 6; index++) {
+          const job = await this.store.leaseNextJob({ chatId: first.chatId });
           if (!job) break;
           leased.push(job);
         }
-        if (!leased.length) break;
         await this.processBatch(leased, { apiKey, model });
       }
     } finally {

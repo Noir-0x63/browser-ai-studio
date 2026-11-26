@@ -1,4 +1,4 @@
-const CACHE_NAME = "studio-pwa-v25-sticker-bank-fix";
+const CACHE_NAME = "studio-pwa-v26-sticker-guidance";
 const ASSETS = [
   "/",
   "/index.html",
