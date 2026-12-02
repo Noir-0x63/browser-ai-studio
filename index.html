@@ -18,24 +18,24 @@
   <script src="katex.min.js"></script>
 
   <!-- Highlight.js Syntax Highlighting Theme -->
-  <link rel="stylesheet" href="./styles/highlight-theme.css">
+  <link rel="stylesheet" href="./src/styles/highlight-theme.css">
 
   <!-- Marked for Markdown -->
   <script src="marked.min.js"></script>
   <script type="module">
-    import DOMPurify from "./node_modules/dompurify/dist/purify.es.mjs";
+    import DOMPurify from "dompurify";
     window.DOMPurify = DOMPurify;
   </script>
-  <script type="module" src="./agent-runtime.js"></script>
-  <script type="module" src="./token-telemetry.js"></script>
-  <script type="module" src="./context-compaction.js"></script>
+  <script type="module" src="./src/agent-runtime.js"></script>
+  <script type="module" src="./src/token-telemetry.js"></script>
+  <script type="module" src="./src/context-compaction.js"></script>
 
-  <link rel="stylesheet" href="./styles/base.css">
-  <link rel="stylesheet" href="./styles/sidebar.css">
-  <link rel="stylesheet" href="./styles/conversation.css">
-  <link rel="stylesheet" href="./styles/dil.css">
-  <link rel="stylesheet" href="./styles/panels.css">
-  <link rel="stylesheet" href="./styles/mobile.css">
+  <link rel="stylesheet" href="./src/styles/base.css">
+  <link rel="stylesheet" href="./src/styles/sidebar.css">
+  <link rel="stylesheet" href="./src/styles/conversation.css">
+  <link rel="stylesheet" href="./src/styles/dil.css">
+  <link rel="stylesheet" href="./src/styles/panels.css">
+  <link rel="stylesheet" href="./src/styles/mobile.css">
 </head>
 <body>
 
@@ -1040,6 +1040,6 @@
 
   <div id="app-toast" class="app-toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=27"></script>
+  <script type="module" src="./src/app.js"></script>
 </body>
 </html>

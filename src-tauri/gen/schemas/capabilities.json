@@ -1,1 +1,0 @@
-{"main-window":{"identifier":"main-window","description":"Minimal capabilities for the bundled Reverie Studio window.","local":true,"windows":["main"],"permissions":["core:default","dialog:allow-open"]}}

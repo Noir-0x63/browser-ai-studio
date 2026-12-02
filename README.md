@@ -26,14 +26,10 @@ Static assets and Cloudflare Pages Functions (`functions/api/*`) are output to `
 
 ## Architecture
 
-- `index.html`, `styles/`: Semantic HTML and modular CSS (`main.css`, `sidebar.css`, `conversation.css`, `panels.css`, `mobile.css`, `dil.css`).
-- `app.js`: Core UI state, multi-chat concurrency isolation, streaming loops, and Canvas/tool orchestration.
-- `app-config.js`: Provider definitions, model metadata, and mode-specific system prompts (`study`, `casual`, `roleplay`, `execution`).
-- `execution-engine.js` & `public/workers/pyodide-worker.js`: Per-chat isolated Pyodide Web Workers with `/mnt/data` virtual filesystem and IndexedDB file persistence.
-- `document-inspector.js`: Structural inspection for PDF, DOCX, XLSX, PPTX, and CSV/TSV files.
-- `storage-manager.js`: IndexedDB persistence for conversations, revisions, attachments, generated files, and stickers.
-- `memory-store.js`, `memory-core.js`, `memory-import.js`: Verifiable local memory extraction, provenance validation, and retrieval.
-- `dil-engine.js` & `artifact-engine.js`: Dynamic Interactive Layout (DIL) renderer with AST expression evaluation and sandboxed Canvas preview.
-- `token-telemetry.js` & `context-compaction.js`: Token accounting, TPM rate limiting, and incremental context compaction.
-- `opencode-provider.js`, `web-tools.js`, `image-engine.js`, `sticker-system.js`: Provider adapters and tool integrations.
+- `index.html`: Semantic HTML shell.
+- `src/`: Client-side application modules and `src/styles/` stylesheets (`app.js`, `app-config.js`, `execution-engine.js`, `document-inspector.js`, `storage-manager.js`, `memory-*.js`, `dil-engine.js`, `artifact-engine.js`, `token-telemetry.js`, `context-compaction.js`, `opencode-provider.js`, `web-tools.js`, `image-engine.js`, `sticker-system.js`).
+- `public/`: Static assets (`manifest.json`, `sw.js`, icons, KaTeX/Marked/fonts) and `public/workers/pyodide-worker.js`.
 - `functions/api/`: Cloudflare Pages Functions proxies for OpenCode Go and Cloudflare Workers AI.
+- `tests/`: Unit test suites (`npm test`).
+- `docs/`: Architecture notes (`MEMORY_V2.md`).
+- `scripts/`: Standalone Cloudflare Workers proxy helper (`cf-proxy-worker.js`).

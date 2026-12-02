@@ -5,10 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420",
-    "build": "vite build && node scripts/copy-static.mjs",
-    "test": "node scripts/test-app-config.mjs && node scripts/test-agent-runtime.mjs && node scripts/test-web-tools.mjs && node scripts/test-sticker-system.mjs && node scripts/test-token-telemetry.mjs && node scripts/test-context-compaction.mjs && node scripts/test-storage-manager.mjs && node scripts/test-memory-v2.mjs && node scripts/test-dil-engine.mjs && node scripts/test-artifact-engine.mjs && node scripts/test-opencode-provider.mjs && node scripts/test-image-engine.mjs && node scripts/test-execution-engine.mjs",
-    "native": "tauri dev",
-    "native:build": "tauri build"
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "test": "node tests/test-app-config.mjs && node tests/test-agent-runtime.mjs && node tests/test-web-tools.mjs && node tests/test-sticker-system.mjs && node tests/test-token-telemetry.mjs && node tests/test-context-compaction.mjs && node tests/test-storage-manager.mjs && node tests/test-memory-v2.mjs && node tests/test-dil-engine.mjs && node tests/test-artifact-engine.mjs && node tests/test-opencode-provider.mjs && node tests/test-image-engine.mjs && node tests/test-execution-engine.mjs"
   },
   "dependencies": {
     "@tauri-apps/plugin-dialog": "^2.8.1",
