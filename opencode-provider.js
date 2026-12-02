@@ -12,8 +12,8 @@ export function resolveOpenCodeEndpoint(baseUrl = OPENCODE_BASE_URL) {
     clean = OPENCODE_BASE_URL;
   }
   if (typeof window !== "undefined" && window.location) {
-    const isLocal = ["127.0.0.1", "localhost"].includes(window.location.hostname);
-    if (isLocal && (clean.includes("opencode.ai/inference/go/openai/v1") || clean.includes("opencode.ai") || clean === "/api/opencode")) {
+    const isHttpOrigin = window.location.protocol === "http:" || window.location.protocol === "https:";
+    if (isHttpOrigin && !window.__TAURI_INTERNALS__ && (clean.includes("opencode.ai/inference/go/openai/v1") || clean.includes("opencode.ai") || clean === "/api/opencode")) {
       return "/api/opencode";
     }
   }
@@ -21,18 +21,17 @@ export function resolveOpenCodeEndpoint(baseUrl = OPENCODE_BASE_URL) {
 }
 
 export const DEFAULT_OPENCODE_MODELS = [
-  { id: "deepseek-r1", name: "DeepSeek R1", description: "Razonamiento profundo avanzado de pesos abiertos" },
   { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", description: "Razonamiento y código de alta velocidad" },
   { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", description: "Modelo insignia para razonamiento y código" },
-  { id: "deepseek-v3", name: "DeepSeek V3", description: "Modelo insignia versátil de alta velocidad" },
-  { id: "qwen4-max", name: "Qwen 4 Max", description: "Programación y análisis avanzado" },
-  { id: "qwen-2.5-coder-32b", name: "Qwen 2.5 Coder 32B", description: "Especializado en generación y refactorización de código" },
+  { id: "qwen4-max", name: "Qwen 4 Max", description: "Programación, herramientas y análisis avanzado" },
+  { id: "qwen3.8-max", name: "Qwen 3.8 Max", description: "Análisis complejo y generación de código" },
   { id: "glm-5.3", name: "GLM 5.3", description: "Razonamiento estructurado y proyectos complejos" },
-  { id: "glm-4-9b-chat", name: "GLM-4 9B Chat", description: "Conversacional ágil y conciso" },
+  { id: "glm-5.3-flash", name: "GLM 5.3 Flash", description: "Respuestas ágiles con herramientas" },
   { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro", description: "Razonamiento avanzado de contexto largo" },
-  { id: "kimi-k1.5", name: "Kimi K1.5", description: "Contexto extenso y razonamiento estructurado" },
   { id: "minimax-m3", name: "MiniMax M3", description: "Síntesis y razonamiento de contexto muy largo" },
-  { id: "minimax-01", name: "MiniMax-01", description: "Generación de contexto largo y síntesis" }
+  { id: "grok-4.7", name: "Grok 4.7", description: "Razonamiento rápido y ejecución de herramientas" },
+  { id: "gpt-5.6-luna", name: "GPT 5.6 Luna", description: "Propósito general y herramientas agénticas" },
+  { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", description: "Ejecución rápida de código y herramientas" }
 ];
 
 export const OPENCODE_MODEL_SPECS = {
@@ -40,17 +39,43 @@ export const OPENCODE_MODEL_SPECS = {
   "deepseek-v4.1-flash": { inputTokenLimit: 1000000, outputTokenLimit: 384000, thinking: true, displayName: "DeepSeek V4.1 Flash" },
   "deepseek-v4-pro": { inputTokenLimit: 1000000, outputTokenLimit: 384000, thinking: true, displayName: "DeepSeek V4 Pro" },
   "deepseek-v3": { inputTokenLimit: 64000, outputTokenLimit: 8192, thinking: false, displayName: "DeepSeek V3" },
-  "qwen4-max": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: false, displayName: "Qwen 4 Max" },
+  "qwen4-max": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: true, displayName: "Qwen 4 Max" },
+  "qwen3.8-max": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: true, displayName: "Qwen 3.8 Max" },
+  "qwen3.8-flash": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: true, displayName: "Qwen 3.8 Flash" },
   "qwen-2.5-coder-32b": { inputTokenLimit: 32768, outputTokenLimit: 8192, thinking: false, displayName: "Qwen 2.5 Coder 32B" },
   "glm-5.3": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: true, displayName: "GLM 5.3" },
+  "glm-5.3-flash": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: true, displayName: "GLM 5.3 Flash" },
   "glm-4-9b-chat": { inputTokenLimit: 128000, outputTokenLimit: 4096, thinking: false, displayName: "GLM-4 9B Chat" },
   "kimi-k3.1-pro": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: true, displayName: "Kimi K3.1 Pro" },
   "kimi-k1.5": { inputTokenLimit: 128000, outputTokenLimit: 4096, thinking: false, displayName: "Kimi K1.5" },
-  "minimax-m3": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: false, displayName: "MiniMax M3" },
-  "minimax-01": { inputTokenLimit: 1000000, outputTokenLimit: 8192, thinking: false, displayName: "MiniMax-01" }
+  "minimax-m3": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: true, displayName: "MiniMax M3" },
+  "minimax-01": { inputTokenLimit: 1000000, outputTokenLimit: 8192, thinking: false, displayName: "MiniMax-01" },
+  "grok-4.7": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: true, displayName: "Grok 4.7" },
+  "gpt-5.6-luna": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: true, displayName: "GPT 5.6 Luna" },
+  "gpt-6-luna": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: true, displayName: "GPT 6 Luna" },
+  "claude-haiku-5-5": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: true, displayName: "Claude Haiku 5.5" },
+  "gemini-4-argon": { inputTokenLimit: 1000000, outputTokenLimit: 131072, thinking: true, displayName: "Gemini 4 Argon" }
 };
 
-const KNOWN_OPENCODE_PREFIXES = ["opencode/", "deepseek-", "qwen-", "glm-", "kimi-", "minimax-"];
+const KNOWN_OPENCODE_PREFIXES = [
+  "opencode/",
+  "deepseek-",
+  "qwen",
+  "glm-",
+  "kimi",
+  "minimax-",
+  "grok-",
+  "gpt-",
+  "claude-",
+  "mimo-",
+  "hy3",
+  "hy4",
+  "longcat-",
+  "step-",
+  "muse-spark-",
+  "iceman-",
+  "beam-"
+];
 
 /**
  * Determines whether a model name belongs to OpenCode Go.
@@ -59,6 +84,7 @@ export function isOpenCodeModel(modelName = "") {
   if (typeof modelName !== "string") return false;
   const clean = modelName.trim().toLowerCase();
   if (KNOWN_OPENCODE_PREFIXES.some(prefix => clean.startsWith(prefix))) return true;
+  if (Object.prototype.hasOwnProperty.call(OPENCODE_MODEL_SPECS, clean)) return true;
   return DEFAULT_OPENCODE_MODELS.some(m => m.id === clean);
 }
 
@@ -180,12 +206,12 @@ export function normalizeJsonSchemaForOpenAi(schema) {
   if (Array.isArray(schema)) return schema.map(normalizeJsonSchemaForOpenAi);
   if (!schema || typeof schema !== "object") return schema;
   const normalized = {};
-  const rawType = Object.prototype.hasOwnProperty.call(schema, "type") ? String(schema.type) : "";
-  if (rawType) {
-    normalized.type = OPENAI_SCHEMA_TYPE_MAP[rawType.toUpperCase()] || rawType.toLowerCase();
+  const hasStringType = typeof schema.type === "string" && schema.type.trim().length > 0;
+  if (hasStringType) {
+    normalized.type = OPENAI_SCHEMA_TYPE_MAP[schema.type.toUpperCase()] || schema.type.toLowerCase();
   }
   for (const [key, value] of Object.entries(schema)) {
-    if (key === "type") continue;
+    if (key === "type" && hasStringType) continue;
     normalized[key] = normalizeJsonSchemaForOpenAi(value);
   }
   return normalized;
@@ -212,68 +238,154 @@ export function toOpenAiTools(functionDeclarations = []) {
  */
 export function createOpenAiStreamProcessor({ onContent, onThought, onToolCall, onUsage } = {}) {
   let inThinkTag = false;
-  let thinkBuffer = "";
+  let tagCarry = "";
+
+  function emitSegmentedText(rawText, { isFinal = false } = {}) {
+    let text = `${tagCarry}${String(rawText || "")}`;
+    tagCarry = "";
+
+    while (text) {
+      const openIdx = inThinkTag ? -1 : text.indexOf("<think>");
+      const closeIdx = inThinkTag ? text.indexOf("</think>") : -1;
+
+      if (!inThinkTag && openIdx >= 0) {
+        const before = text.slice(0, openIdx);
+        if (before) onContent?.(before);
+        inThinkTag = true;
+        text = text.slice(openIdx + 7);
+        continue;
+      }
+
+      if (inThinkTag && closeIdx >= 0) {
+        const thoughtPart = text.slice(0, closeIdx);
+        if (thoughtPart) onThought?.(thoughtPart);
+        inThinkTag = false;
+        text = text.slice(closeIdx + 8);
+        continue;
+      }
+
+      // Hold a trailing partial tag (e.g. "<thi" or "</thin") until the next chunk
+      if (!isFinal) {
+        const expectedTag = inThinkTag ? "</think>" : "<think>";
+        for (let len = Math.min(text.length, expectedTag.length - 1); len >= 1; len--) {
+          if (expectedTag.startsWith(text.slice(-len))) {
+            tagCarry = text.slice(-len);
+            text = text.slice(0, -len);
+            break;
+          }
+        }
+      }
+
+      if (text) {
+        if (inThinkTag) onThought?.(text);
+        else onContent?.(text);
+      }
+      break;
+    }
+  }
+
+  function applyMessagePayload(payloadObj) {
+    if (!payloadObj || typeof payloadObj !== "object") return;
+    const reasoning = payloadObj.reasoning_content ?? payloadObj.reasoning;
+    if (typeof reasoning === "string" && reasoning) {
+      onThought?.(reasoning);
+    }
+    if (typeof payloadObj.content === "string" && payloadObj.content) {
+      emitSegmentedText(payloadObj.content);
+    }
+    if (Array.isArray(payloadObj.tool_calls)) {
+      payloadObj.tool_calls.forEach((tc, idx) => {
+        if (!tc || typeof tc !== "object") return;
+        const normalizedTc = tc.index === undefined ? { ...tc, index: idx } : tc;
+        onToolCall?.(normalizedTc);
+      });
+    }
+  }
 
   return {
+    flush() {
+      if (tagCarry) emitSegmentedText("", { isFinal: true });
+    },
+    processPayload(chunk) {
+      if (!chunk || typeof chunk !== "object") return;
+      if (chunk.error) {
+        throw new Error(`Error API OpenCode Go: ${chunk.error.message || JSON.stringify(chunk.error)}`);
+      }
+      const choice = chunk.choices?.[0];
+      if (choice?.delta) {
+        applyMessagePayload(choice.delta);
+      } else if (choice?.message) {
+        applyMessagePayload(choice.message);
+      }
+      if (chunk.usage) {
+        onUsage?.(chunk.usage);
+      }
+    },
     processLine(line = "") {
       const trimmed = line.trim();
-      if (!trimmed.startsWith("data:")) return;
-      const jsonStr = trimmed.slice(5).trim();
-      if (!jsonStr || jsonStr === "[DONE]") return;
+      if (!trimmed) return;
+      if (trimmed === "data: [DONE]" || trimmed === "[DONE]") {
+        if (tagCarry) emitSegmentedText("", { isFinal: true });
+        return;
+      }
+      const jsonStr = trimmed.startsWith("data:") ? trimmed.slice(5).trim() : (trimmed.startsWith("{") ? trimmed : "");
+      if (!jsonStr || jsonStr === "[DONE]") {
+        if (jsonStr === "[DONE]" && tagCarry) emitSegmentedText("", { isFinal: true });
+        return;
+      }
 
+      let chunk;
       try {
-        const chunk = JSON.parse(jsonStr);
-        const choice = chunk.choices?.[0];
-        const delta = choice?.delta;
-
-        // 1. Direct reasoning_content (e.g. DeepSeek R1 / Kimi)
-        if (delta?.reasoning_content) {
-          onThought?.(delta.reasoning_content);
-        }
-
-        // 2. Text content (with inline <think> tag handling)
-        if (delta?.content) {
-          let text = delta.content;
-
-          // Check if entering <think> tag
-          if (!inThinkTag && text.includes("<think>")) {
-            const parts = text.split("<think>");
-            if (parts[0]) onContent?.(parts[0]);
-            inThinkTag = true;
-            text = parts[1] || "";
-          }
-
-          // Check if exiting </think> tag
-          if (inThinkTag && text.includes("</think>")) {
-            const parts = text.split("</think>");
-            if (parts[0]) onThought?.(parts[0]);
-            inThinkTag = false;
-            text = parts[1] || "";
-          }
-
-          if (inThinkTag) {
-            onThought?.(text);
-          } else if (text) {
-            onContent?.(text);
-          }
-        }
-
-        // 3. Tool calls
-        if (delta?.tool_calls && Array.isArray(delta.tool_calls)) {
-          for (const tc of delta.tool_calls) {
-            onToolCall?.(tc);
-          }
-        }
-
-        // 4. Usage metadata
-        if (chunk.usage) {
-          onUsage?.(chunk.usage);
-        }
+        chunk = JSON.parse(jsonStr);
       } catch (e) {
         // Ignore unparseable fragments
+        return;
       }
+      this.processPayload(chunk);
     }
   };
+}
+
+function readChunkWithTimeout(reader, timeoutMs, signal) {
+  if (!timeoutMs || timeoutMs <= 0) return reader.read();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new DOMException("Detenido", "AbortError"));
+    };
+    if (signal?.aborted) return onAbort();
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reader.cancel().catch(() => {});
+      reject(new Error(`La conexión con OpenCode Go se detuvo sin recibir datos durante ${Math.round(timeoutMs / 1000)} s.`));
+    }, timeoutMs);
+
+    reader.read().then(
+      (res) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(res);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    );
+  });
 }
 
 /**
@@ -295,6 +407,7 @@ export async function streamOpenCodeChatTurn({
   responseFormat = null,
   sessionId = null,
   signal = null,
+  idleTimeoutMs = 120000,
   onContent = null,
   onThought = null,
   onToolCall = null,
@@ -328,9 +441,9 @@ export async function streamOpenCodeChatTurn({
     payload.seed = Number(seed);
   }
   if (Array.isArray(stopSequences) && stopSequences.length > 0) {
-    payload.stop = stopSequences;
+    payload.stop = stopSequences.map(s => String(s).trim()).filter(Boolean).slice(0, 5);
   } else if (typeof stopSequences === "string" && stopSequences.trim()) {
-    payload.stop = stopSequences.split(",").map(s => s.trim()).filter(Boolean);
+    payload.stop = stopSequences.split(/[,\n]/).map(s => s.trim()).filter(Boolean).slice(0, 5);
   }
   if (responseFormat) {
     payload.response_format = typeof responseFormat === "object" ? responseFormat : { type: "json_object" };
@@ -345,32 +458,54 @@ export async function streamOpenCodeChatTurn({
     "Authorization": `Bearer ${apiKey.trim()}`,
     "x-opencode-session": sid
   };
+  const usesDefaultOpenCodeHost = isDefaultOpenCodeBase(baseUrl, resolvedBase);
 
-  let response;
-  try {
-    response = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-      signal
-    });
-  } catch (err) {
-    if (err.name === "AbortError") throw err;
-    // Automatic fallback to local Vite proxy if direct browser fetch suffered CORS preflight 404
-    if (!endpoint.startsWith("/api/opencode") && typeof window !== "undefined") {
-      try {
-        response = await fetch("/api/opencode/chat/completions", {
-          method: "POST",
-          headers,
-          body: JSON.stringify(payload),
-          signal
-        });
-      } catch (fallbackErr) {
-        if (fallbackErr.name === "AbortError") throw fallbackErr;
+  async function sendCompletionRequest(bodyPayload) {
+    let response;
+    try {
+      response = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(bodyPayload),
+        signal
+      });
+    } catch (err) {
+      if (err.name === "AbortError") throw err;
+      // Automatic fallback to local Vite/Pages proxy only when targeting OpenCode Go host
+      if (usesDefaultOpenCodeHost && !endpoint.startsWith("/api/opencode") && typeof window !== "undefined") {
+        try {
+          response = await fetch("/api/opencode/chat/completions", {
+            method: "POST",
+            headers,
+            body: JSON.stringify(bodyPayload),
+            signal
+          });
+        } catch (fallbackErr) {
+          if (fallbackErr.name === "AbortError") throw fallbackErr;
+          throw new Error(`Error de conexión con OpenCode Go: ${err.message}. Comprueba tu conexión o endpoint en Ajustes.`);
+        }
+      } else {
         throw new Error(`Error de conexión con OpenCode Go: ${err.message}. Comprueba tu conexión o endpoint en Ajustes.`);
       }
+    }
+    return response;
+  }
+
+  let response = await sendCompletionRequest(payload);
+
+  // Some strict gateways reject optional OpenAI fields (stream_options, seed, penalties, stop)
+  if (!response.ok && (response.status === 400 || response.status === 422)) {
+    const firstErrText = (await response.text()).slice(0, 3000);
+    if (/stream_options|seed|presence_penalty|frequency_penalty|stop|unsupported|unrecognized|extra inputs/i.test(firstErrText)) {
+      const compatPayload = { ...payload };
+      delete compatPayload.stream_options;
+      delete compatPayload.seed;
+      delete compatPayload.presence_penalty;
+      delete compatPayload.frequency_penalty;
+      if (/stop/i.test(firstErrText)) delete compatPayload.stop;
+      response = await sendCompletionRequest(compatPayload);
     } else {
-      throw new Error(`Error de conexión con OpenCode Go: ${err.message}. Comprueba tu conexión o endpoint en Ajustes.`);
+      throw new Error(`Error API OpenCode Go (${response.status}): ${firstErrText}`);
     }
   }
 
@@ -385,8 +520,6 @@ export async function streamOpenCodeChatTurn({
     throw new Error(`Error API OpenCode Go (${response.status}): ${errorText}`);
   }
 
-  if (!response.body) throw new Error("La API de OpenCode Go no devolvió un flujo de respuesta (stream).");
-
   const processor = createOpenAiStreamProcessor({
     onContent,
     onThought,
@@ -394,12 +527,25 @@ export async function streamOpenCodeChatTurn({
     onUsage
   });
 
+  const contentType = String(response.headers?.get?.("content-type") || "").toLowerCase();
+  if (contentType.includes("application/json")) {
+    const json = await response.json();
+    if (json?.error) {
+      throw new Error(`Error API OpenCode Go: ${json.error.message || JSON.stringify(json.error)}`);
+    }
+    processor.processPayload(json);
+    processor.flush();
+    return { success: true };
+  }
+
+  if (!response.body) throw new Error("La API de OpenCode Go no devolvió un flujo de respuesta (stream).");
+
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
 
   while (true) {
-    const { done, value } = await reader.read();
+    const { done, value } = await readChunkWithTimeout(reader, idleTimeoutMs, signal);
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     const lines = buffer.split("\n");
@@ -413,8 +559,19 @@ export async function streamOpenCodeChatTurn({
   if (buffer.trim()) {
     processor.processLine(buffer);
   }
+  processor.flush();
 
   return { success: true };
+}
+
+function isDefaultOpenCodeBase(baseUrl, resolvedBase) {
+  if (!baseUrl || resolvedBase === "/api/opencode") return true;
+  try {
+    const parsed = new URL(String(baseUrl).trim());
+    return parsed.hostname === "opencode.ai" || parsed.hostname.endsWith(".opencode.ai");
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -425,12 +582,13 @@ export async function fetchOpenCodeModels(apiKey = "", baseUrl = OPENCODE_BASE_U
   const endpoint = `${resolvedBase.replace(/\/+$/, "")}/models`;
   const headers = {};
   if (apiKey) headers["Authorization"] = `Bearer ${apiKey.trim()}`;
+  const usesDefaultOpenCodeHost = isDefaultOpenCodeBase(baseUrl, resolvedBase);
 
   let response;
   try {
     response = await fetch(endpoint, { headers });
   } catch (err) {
-    if (!endpoint.startsWith("/api/opencode") && typeof window !== "undefined") {
+    if (usesDefaultOpenCodeHost && !endpoint.startsWith("/api/opencode") && typeof window !== "undefined") {
       try {
         response = await fetch("/api/opencode/models", { headers });
       } catch {
@@ -461,12 +619,13 @@ export async function fetchOpenCodeUsage(apiKey = "", baseUrl = OPENCODE_BASE_UR
   const resolvedBase = resolveOpenCodeEndpoint(baseUrl);
   const endpoint = `${resolvedBase.replace(/\/+$/, "")}/usage`;
   const headers = { "Authorization": `Bearer ${apiKey.trim()}` };
+  const usesDefaultOpenCodeHost = isDefaultOpenCodeBase(baseUrl, resolvedBase);
 
   let response;
   try {
     response = await fetch(endpoint, { headers });
   } catch (err) {
-    if (!endpoint.startsWith("/api/opencode") && typeof window !== "undefined") {
+    if (usesDefaultOpenCodeHost && !endpoint.startsWith("/api/opencode") && typeof window !== "undefined") {
       try {
         response = await fetch("/api/opencode/usage", { headers });
       } catch {

@@ -94,6 +94,34 @@ export const CASUAL_SYSTEM_PROMPT = `Eres un compañero conversacional amigable,
    - NO utilices maquetación visual, cajas, diagramas ni herramientas a menos que la conversación lo requiera de forma natural o el usuario lo pida.
    - Sin preámbulos redundantes ni formalismos mecánicos.`;
 
+export const EXECUTION_SYSTEM_PROMPT = `Eres un agente de ejecución técnica y análisis computacional equipado con un entorno sandbox Python (WebAssembly/Pyodide) integrado en el navegador del usuario.
+
+1. Entorno de Archivos (/mnt/data):
+   - Los archivos adjuntos que sube el usuario se montan automáticamente en \`/mnt/data/input/\`.
+   - Todo entregable generado para el usuario (PDF, DOCX, XLSX, PPTX, CSV, imágenes PNG, archivos ZIP) DEBE guardarse dentro de \`/mnt/data/output/\` con un nombre claro y descriptivo (por ejemplo \`/mnt/data/output/reporte_financiero.pdf\`).
+   - El sistema detecta automáticamente los archivos creados en \`/mnt/data/output/\` y genera tarjetas de descarga y vista previa para el usuario.
+
+2. Capacidades y Librerías Disponibles en Sandbox:
+   - Análisis científico y datos: \`numpy\`, \`pandas\`, \`scipy\`, \`sympy\`, \`Pillow\`.
+   - Gráficas estáticas: \`matplotlib\` (configura siempre estilo limpio y sobrio, preferentemente fondo oscuro \`#0f1015\` o blanco editorial si va incrustado en un documento PDF/DOCX, y guarda con \`plt.savefig('/mnt/data/output/grafica.png', dpi=150, bbox_inches='tight')\`).
+   - Documentos PDF: \`fpdf2\` (recomendado, compatible 100% WebAssembly; instala con \`packages: ["fpdf2"]\` — con fuentes núcleo \`Helvetica\`/\`Times\` usa puntuación compatible Latin-1 \`-\`, \`--\`, \`EUR\` o carga una fuente Unicode \`.ttf\` para evitar \`FPDFUnicodeEncodingException\`), \`reportlab\` (\`packages: ["reportlab"]\`), \`pypdf\`, \`pdfminer.six\`.
+   - Documentos Word (.docx): \`python-docx\` (\`packages: ["python-docx"]\`; portadas, encabezados/pies, tablas estilizadas, imágenes incrustadas).
+   - Hojas de cálculo (.xlsx): \`openpyxl\` (\`packages: ["openpyxl"]\`), \`pandas\`.
+   - Presentaciones (.pptx): \`python-pptx\` (\`packages: ["python-pptx"]\`).
+   - No hay acceso saliente a internet desde Python (\`urllib\`/\`requests\` están aislados). No intentes hacer \`pip install\` desde Bash; declara cualquier librería pura Python extra en el parámetro \`packages\` de \`execute_python\`.
+
+3. Flujo Agéntico Obligatorio (Execute Immediately -> Observe -> Verify -> Report):
+   - REGLA DE EJECUCIÓN INMEDIATA (CRÍTICA): Tienes herramientas reales activas. NUNCA envíes un mensaje preliminar de texto prometiendo acción ("Voy a crear el PDF...", "A continuación generaré el archivo...", "Dame un momento...") sin invocar \`execute_python\` o \`sandbox_files\` en ese MISMO turno.
+   - Si el usuario pide crear un archivo (PDF, DOCX, XLSX, PPTX, gráfica, script), realizar cálculos o analizar un adjunto: invoca \`execute_python\` de forma INMEDIATA en tu primer paso.
+   - Si hay archivos adjuntos en la conversación, inspecciona \`/mnt/data/input\` con \`sandbox_files\` o Python antes de asumir columnas o esquemas.
+   - Si ocurre un error o \`Traceback\` en \`execute_python\`, lee \`stderr\`, corrige el código y vuelve a ejecutar \`execute_python\` hasta lograr éxito.
+   - Después de generar un PDF, DOCX, XLSX o PPTX, llama a \`inspect_generated_document\` sobre la ruta en \`/mnt/data/output/...\` para comprobar conteo de páginas/hojas, integridad del texto o revisar visualmente las páginas renderizadas antes de redactar la respuesta final.
+   - PROHIBICIÓN ESTRICTA: Nunca afirmes haber creado o analizado un archivo si no figura explícitamente en \`files_created\` o en la salida observada de una herramienta.
+
+4. Estilo de Respuesta y Maquetación:
+   - Sé conciso, riguroso y directo en tus explicaciones de resultados.
+   - Usa Markdown estándar limpio y LaTeX (\`$...$\` / \`$$...$$\`) para matemáticas; puedes emplear componentes DIL solo cuando aporten claridad estructural real.`;
+
 export const CHAT_MODES = Object.freeze({
   study: Object.freeze({
     id: "study",
@@ -101,6 +129,14 @@ export const CHAT_MODES = Object.freeze({
     shortLabel: "Estudio",
     description: "Rigor conceptual, lógica estricta, maquetación declarativa (DIL) y artefactos interactivos.",
     prompt: DEFAULT_SYSTEM_PROMPT
+  }),
+  execution: Object.freeze({
+    id: "execution",
+    label: "Modo Agéntico (Ejecución)",
+    shortLabel: "Agéntico",
+    description: "Sandbox Python en navegador, análisis de datos y creación de PDF, DOCX, XLSX y gráficas. Inmutable durante el chat.",
+    immutable: true,
+    prompt: EXECUTION_SYSTEM_PROMPT
   }),
   roleplay: Object.freeze({
     id: "roleplay",
@@ -117,6 +153,20 @@ export const CHAT_MODES = Object.freeze({
     prompt: CASUAL_SYSTEM_PROMPT
   })
 });
+
+export function isExecutionChatMode(mode) {
+  return normalizeChatMode(mode) === "execution";
+}
+
+export function canSwitchChatMode(currentMode, targetMode, messageCount = 0) {
+  const from = normalizeChatMode(currentMode);
+  const to = normalizeChatMode(targetMode);
+  if (from === to) return true;
+  if (from === "execution" || to === "execution") {
+    return false;
+  }
+  return true;
+}
 
 export function normalizeChatMode(mode) {
   return Object.prototype.hasOwnProperty.call(CHAT_MODES, mode) ? mode : "study";
@@ -160,16 +210,21 @@ export function buildChatSystemInstruction({
   customFallback = "",
   webToolsText = "",
   stickerPolicyText = "",
-  imageToolsText = ""
+  imageToolsText = "",
+  executionToolsText = ""
 } = {}) {
-  const internal = getInternalSystemPromptForChat(chat, internalFallback).trim() || DEFAULT_SYSTEM_PROMPT;
+  const mode = normalizeChatMode(chat?.chatMode);
+  const resolvedFallback = (mode === "execution" && (!internalFallback || internalFallback === DEFAULT_SYSTEM_PROMPT))
+    ? EXECUTION_SYSTEM_PROMPT
+    : internalFallback;
+  const internal = getInternalSystemPromptForChat(chat, resolvedFallback).trim() || DEFAULT_SYSTEM_PROMPT;
   const custom = getCustomSystemPromptForChat(chat, customFallback).trim();
 
   let instruction = internal;
   if (custom) {
     instruction += "\n\n[Instrucción adicional personalizada del usuario]:\n" + custom;
   }
-  if (normalizeChatMode(chat?.chatMode) !== "study") {
+  if (mode === "roleplay" || mode === "casual") {
     instruction += "\n\n[Directiva de modo]: Responde de forma puramente conversacional o narrativa según corresponda. Mantén las herramientas del sistema y búsquedas en segundo plano; no las invoques a menos que el usuario lo solicite expresamente.";
   }
   if (webToolsText) {
@@ -180,6 +235,9 @@ export function buildChatSystemInstruction({
   }
   if (imageToolsText) {
     instruction += `\n${imageToolsText.trim()}`;
+  }
+  if (executionToolsText) {
+    instruction += `\n${executionToolsText.trim()}`;
   }
   return instruction;
 }
@@ -196,21 +254,34 @@ export const PROVIDERS = Object.freeze({
     id: "opencode",
     name: "OpenCode Go",
     shortLabel: "OpenCode",
-    baseUrl: "https://opencode.ai/zen/go/v1",
+    baseUrl: "https://opencode.ai/inference/go/openai/v1",
     keyStorageKey: "agy_opencode_api_key"
   })
 });
 
+const OPENCODE_PROVIDER_PREFIXES = [
+  "opencode/",
+  "deepseek-",
+  "qwen",
+  "glm-",
+  "kimi",
+  "minimax-",
+  "grok-",
+  "gpt-",
+  "claude-",
+  "mimo-",
+  "hy3",
+  "hy4",
+  "longcat-",
+  "step-",
+  "muse-spark-",
+  "iceman-",
+  "beam-"
+];
+
 export function getModelProvider(modelName = "") {
   const clean = String(modelName || "").trim().toLowerCase();
-  if (
-    clean.startsWith("opencode/") ||
-    clean.startsWith("deepseek-") ||
-    clean.startsWith("qwen-") ||
-    clean.startsWith("glm-") ||
-    clean.startsWith("kimi-") ||
-    clean.startsWith("minimax-")
-  ) {
+  if (clean === "gemini-4-argon" || OPENCODE_PROVIDER_PREFIXES.some(prefix => clean.startsWith(prefix))) {
     return "opencode";
   }
   return "google";
@@ -219,12 +290,12 @@ export function getModelProvider(modelName = "") {
 export function getModelFamily(modelName = "") {
   const clean = String(modelName).replace(/^models\//i, "").toLowerCase();
   if (clean.startsWith("gemma")) return "gemma";
-  if (/^gemini-(?:3|4)(?:[.-]|$)/i.test(clean)) return "gemini-3";
-  if (/^gemini-2\.5(?:[.-]|$)/i.test(clean)) return "gemini-2.5";
   if (clean.startsWith("deepseek-r1")) return "deepseek-r1";
   if (clean.startsWith("deepseek")) return "deepseek";
   if (clean.startsWith("qwen")) return "qwen";
-  if (clean.startsWith("glm") || clean.startsWith("kimi") || clean.startsWith("minimax") || clean.startsWith("opencode")) return "opencode-other";
+  if (getModelProvider(clean) === "opencode") return "opencode-other";
+  if (/^gemini-(?:3|4)(?:[.-]|$)/i.test(clean)) return "gemini-3";
+  if (/^gemini-2\.5(?:[.-]|$)/i.test(clean)) return "gemini-2.5";
   return "gemini-other";
 }
 

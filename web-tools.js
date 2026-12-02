@@ -33,6 +33,7 @@ function isPrivateIpv4(hostname) {
   return parts[0] === 10 ||
     parts[0] === 127 ||
     parts[0] === 0 ||
+    (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) ||
     (parts[0] === 169 && parts[1] === 254) ||
     (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
     (parts[0] === 192 && parts[1] === 168);
@@ -44,7 +45,21 @@ export function isPublicWebUrl(value) {
     if (url.protocol !== "https:" && url.protocol !== "http:") return false;
     const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
     if (!hostname || hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) return false;
-    if (hostname === "::1" || hostname.startsWith("fe80:") || /^f[cd][0-9a-f]:/i.test(hostname)) return false;
+    if (hostname === "::1" || hostname === "::" || hostname.startsWith("fe80:") || /^f[cd][0-9a-f]{2}:/i.test(hostname) || /^f[cd][0-9a-f]:/i.test(hostname)) return false;
+    const mappedV4 = hostname.match(/^::ffff:([0-9a-f:.]+)$/i);
+    if (mappedV4) {
+      const suffix = mappedV4[1];
+      if (suffix.includes(".")) return !isPrivateIpv4(suffix);
+      const hexParts = suffix.split(":");
+      if (hexParts.length === 2) {
+        const hi = parseInt(hexParts[0], 16);
+        const lo = parseInt(hexParts[1], 16);
+        if (Number.isFinite(hi) && Number.isFinite(lo)) {
+          return !isPrivateIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+        }
+      }
+      return false;
+    }
     return !isPrivateIpv4(hostname);
   } catch (error) {
     return false;

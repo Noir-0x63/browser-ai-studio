@@ -195,4 +195,12 @@ assert.match(processedSvg.text, /<span class="dil-text dil-weight-bold ">Texto D
 assert.match(processedSvg.text, /`\<grid columns=\{2\}\>`/, "inline code with DIL tags must be protected");
 assert.match(processedSvg.text, /```html\n<box padding=\{2\}>\n  <title>Tutorial<\/title>\n<\/box>\n```/, "fenced code blocks must not be converted to divs");
 
+// 7. Pure AST evaluator security blocks (zero Function/eval/prototype escape)
+assert.equal(evaluateSafeRaw("self"), undefined);
+assert.equal(evaluateSafeRaw("top"), undefined);
+assert.equal(evaluateSafeRaw("globalThis"), undefined);
+assert.equal(evaluateSafeRaw("x['constructor']", { x: 1 }), undefined);
+assert.equal(evaluateSafeRaw("(1)['constructor']['constructor']('return 1')()"), undefined);
+assert.equal(evaluateSafeRaw("Math.round(Math.PI * 100) / 100"), 3.14);
+
 console.log("dil-engine: ok");

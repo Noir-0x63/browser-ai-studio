@@ -64,6 +64,17 @@ function transactionPromise(tx) {
 class MemoryStore {
   constructor(db) {
     this.db = db;
+    this.queues = new Map();
+  }
+
+  enqueue(key, task) {
+    const queueKey = String(key || "default");
+    const prev = this.queues.get(queueKey) || Promise.resolve();
+    const next = prev.catch(() => {}).then(task);
+    this.queues.set(queueKey, next);
+    return next.finally(() => {
+      if (this.queues.get(queueKey) === next) this.queues.delete(queueKey);
+    });
   }
 
   get ready() {
@@ -96,43 +107,101 @@ class MemoryStore {
 
   async stageSource(source, provisionalAssertions = []) {
     if (!this.ready || !source?.sourceId) return false;
-    const now = new Date().toISOString();
-    const tx = this.db.transaction(["memorySources", "memoryAssertions", "memoryPostings", "memoryJobs"], "readwrite", { durability: "strict" });
-    const sources = tx.objectStore("memorySources");
-    const assertions = tx.objectStore("memoryAssertions");
-    const postings = tx.objectStore("memoryPostings");
-    const jobs = tx.objectStore("memoryJobs");
-    const existingVersions = await requestPromise(sources.index("chatMessage").getAll(IDBKeyRange.only([source.chatId, source.messageId])), []);
+    return this.enqueue(`chat:${source.chatId}`, async () => {
+      const now = new Date().toISOString();
+      const tx = this.db.transaction(["memorySources", "memoryAssertions", "memoryPostings", "memoryJobs"], "readwrite", { durability: "strict" });
+      const sources = tx.objectStore("memorySources");
+      const assertions = tx.objectStore("memoryAssertions");
+      const postings = tx.objectStore("memoryPostings");
+      const jobs = tx.objectStore("memoryJobs");
+      const existingVersions = await requestPromise(sources.index("chatMessage").getAll(IDBKeyRange.only([source.chatId, source.messageId])), []);
 
-    for (const existing of existingVersions) {
-      if (existing.sourceId === source.sourceId) continue;
-      existing.status = "superseded";
-      existing.updatedAt = now;
-      sources.put(existing);
-      const oldAssertions = await requestPromise(assertions.index("sourceId").getAll(IDBKeyRange.only(existing.sourceId)), []);
-      for (const old of oldAssertions) {
-        old.visibility = "hidden";
-        old.stateStatus = "superseded";
-        old.updatedAt = now;
-        assertions.put(old);
+      for (const existing of existingVersions) {
+        if (existing.sourceId === source.sourceId) continue;
+        existing.status = "superseded";
+        existing.updatedAt = now;
+        sources.put(existing);
+        const oldAssertions = await requestPromise(assertions.index("sourceId").getAll(IDBKeyRange.only(existing.sourceId)), []);
+        for (const old of oldAssertions) {
+          old.visibility = "hidden";
+          old.stateStatus = "superseded";
+          old.updatedAt = now;
+          assertions.put(old);
+          const stalePostingKeys = await requestPromise(postings.index("assertionId").getAllKeys(IDBKeyRange.only(old.assertionId)), []);
+          for (const pk of stalePostingKeys) postings.delete(pk);
+        }
+        const oldJob = await requestPromise(jobs.index("sourceId").get(existing.sourceId));
+        if (oldJob && !["complete", "blocked"].includes(oldJob.state)) {
+          oldJob.state = "blocked";
+          oldJob.lastError = "source_superseded";
+          oldJob.updatedAt = now;
+          jobs.put(oldJob);
+        }
       }
-      const oldJob = await requestPromise(jobs.index("sourceId").get(existing.sourceId));
-      if (oldJob && !["complete", "blocked"].includes(oldJob.state)) {
-        oldJob.state = "blocked";
-        oldJob.lastError = "source_superseded";
-        oldJob.updatedAt = now;
-        jobs.put(oldJob);
+
+      const current = existingVersions.find(item => item.sourceId === source.sourceId);
+      // A blocked source (terminally failed extraction) is re-staged like a
+      // superseded one: retryFailedJobs or the next observe can reactivate it.
+      const shouldStage = !current || current.status === "superseded" || current.status === "blocked";
+      sources.put({ ...source, status: current?.status === "complete" ? "complete" : "pending", createdAt: current?.createdAt || source.createdAt });
+
+      if (shouldStage) {
+        for (const assertion of provisionalAssertions) {
+          if (assertion.stateKey && assertion.stateStatus === "active") {
+            await this.supersedeActiveStateKey(assertions, assertion.chatId, assertion.stateKey, assertion.assertionId, now);
+          }
+          assertions.put(assertion);
+          for (const term of assertionTerms(assertion)) {
+            postings.put({
+              postingId: `${assertion.chatId}|${term}|${assertion.assertionId}`,
+              chatId: assertion.chatId,
+              term,
+              assertionId: assertion.assertionId,
+              sourceId: assertion.sourceId
+            });
+          }
+        }
+        jobs.put({
+          jobId: `job_${source.sourceId}`,
+          sourceId: source.sourceId,
+          chatId: source.chatId,
+          state: "pending",
+          attempts: 0,
+          availableAt: Date.now(),
+          leaseUntil: 0,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null
+        });
       }
-    }
+      await transactionPromise(tx);
+      return true;
+    });
+  }
 
-    const current = existingVersions.find(item => item.sourceId === source.sourceId);
-    // A blocked source (terminally failed extraction) is re-staged like a
-    // superseded one: retryFailedJobs or the next observe can reactivate it.
-    const shouldStage = !current || current.status === "superseded" || current.status === "blocked";
-    sources.put({ ...source, status: current?.status === "complete" ? "complete" : "pending", createdAt: current?.createdAt || source.createdAt });
-
-    if (shouldStage) {
-      for (const assertion of provisionalAssertions) {
+  async commitExtraction(sourceId, extractedAssertions, { model = null, finishReason = "STOP" } = {}) {
+    if (!this.ready || !sourceId) return false;
+    const initialSource = await requestPromise(this.db.transaction("memorySources", "readonly").objectStore("memorySources").get(sourceId));
+    if (!initialSource) return false;
+    return this.enqueue(`chat:${initialSource.chatId}`, async () => {
+      const now = new Date().toISOString();
+      const tx = this.db.transaction(["memorySources", "memoryAssertions", "memoryPostings", "memoryJobs", "memoryMeta"], "readwrite", { durability: "strict" });
+      const sources = tx.objectStore("memorySources");
+      const assertions = tx.objectStore("memoryAssertions");
+      const postings = tx.objectStore("memoryPostings");
+      const jobs = tx.objectStore("memoryJobs");
+      const source = await requestPromise(sources.get(sourceId));
+      if (!source || source.status === "superseded") {
+        tx.abort();
+        return false;
+      }
+      const previousAssertions = await requestPromise(assertions.index("sourceId").getAll(IDBKeyRange.only(sourceId)), []);
+      for (const previous of previousAssertions) {
+        const priorPostings = await requestPromise(postings.index("assertionId").getAll(IDBKeyRange.only(previous.assertionId)), []);
+        priorPostings.forEach(posting => postings.delete(posting.postingId));
+        assertions.delete(previous.assertionId);
+      }
+      for (const assertion of extractedAssertions) {
         if (assertion.stateKey && assertion.stateStatus === "active") {
           await this.supersedeActiveStateKey(assertions, assertion.chatId, assertion.stateKey, assertion.assertionId, now);
         }
@@ -147,74 +216,24 @@ class MemoryStore {
           });
         }
       }
-      jobs.put({
-        jobId: `job_${source.sourceId}`,
-        sourceId: source.sourceId,
-        chatId: source.chatId,
-        state: "pending",
-        attempts: 0,
-        availableAt: Date.now(),
-        leaseUntil: 0,
-        createdAt: now,
-        updatedAt: now,
-        lastError: null
-      });
-    }
-    await transactionPromise(tx);
-    return true;
-  }
-
-  async commitExtraction(sourceId, extractedAssertions, { model = null, finishReason = "STOP" } = {}) {
-    if (!this.ready) return false;
-    const now = new Date().toISOString();
-    const tx = this.db.transaction(["memorySources", "memoryAssertions", "memoryPostings", "memoryJobs", "memoryMeta"], "readwrite", { durability: "strict" });
-    const sources = tx.objectStore("memorySources");
-    const assertions = tx.objectStore("memoryAssertions");
-    const postings = tx.objectStore("memoryPostings");
-    const jobs = tx.objectStore("memoryJobs");
-    const source = await requestPromise(sources.get(sourceId));
-    if (!source || source.status === "superseded") {
-      tx.abort();
-      return false;
-    }
-    const previousAssertions = await requestPromise(assertions.index("sourceId").getAll(IDBKeyRange.only(sourceId)), []);
-    for (const previous of previousAssertions) {
-      const priorPostings = await requestPromise(postings.index("assertionId").getAll(IDBKeyRange.only(previous.assertionId)), []);
-      priorPostings.forEach(posting => postings.delete(posting.postingId));
-      assertions.delete(previous.assertionId);
-    }
-    for (const assertion of extractedAssertions) {
-      if (assertion.stateKey && assertion.stateStatus === "active") {
-        await this.supersedeActiveStateKey(assertions, assertion.chatId, assertion.stateKey, assertion.assertionId, now);
+      source.status = "complete";
+      source.model = model;
+      source.finishReason = finishReason;
+      source.assertionCount = extractedAssertions.length;
+      source.updatedAt = now;
+      sources.put(source);
+      const job = await requestPromise(jobs.index("sourceId").get(sourceId));
+      if (job) {
+        job.state = "complete";
+        job.leaseUntil = 0;
+        job.lastError = null;
+        job.updatedAt = now;
+        jobs.put(job);
       }
-      assertions.put(assertion);
-      for (const term of assertionTerms(assertion)) {
-        postings.put({
-          postingId: `${assertion.chatId}|${term}|${assertion.assertionId}`,
-          chatId: assertion.chatId,
-          term,
-          assertionId: assertion.assertionId,
-          sourceId: assertion.sourceId
-        });
-      }
-    }
-    source.status = "complete";
-    source.model = model;
-    source.finishReason = finishReason;
-    source.assertionCount = extractedAssertions.length;
-    source.updatedAt = now;
-    sources.put(source);
-    const job = await requestPromise(jobs.index("sourceId").get(sourceId));
-    if (job) {
-      job.state = "complete";
-      job.leaseUntil = 0;
-      job.lastError = null;
-      job.updatedAt = now;
-      jobs.put(job);
-    }
-    tx.objectStore("memoryMeta").put({ key: "lastSuccess", value: now, sourceId, model });
-    await transactionPromise(tx);
-    return true;
+      tx.objectStore("memoryMeta").put({ key: "lastSuccess", value: now, sourceId, model });
+      await transactionPromise(tx);
+      return true;
+    });
   }
 
   async leaseNextJob({ chatId = null, leaseMs = 5 * 60 * 1000 } = {}) {
@@ -252,44 +271,42 @@ class MemoryStore {
 
   async retryJob(job, error, { blocked = false } = {}) {
     if (!this.ready || !job?.jobId) return false;
-    const attempts = Number(job.attempts || 1);
-    const backoffMs = Math.min(60 * 60 * 1000, 30_000 * (2 ** Math.max(0, attempts - 1)));
-    const terminal = blocked || attempts >= 5;
-    const now = new Date().toISOString();
-    const updated = {
-      ...job,
-      state: terminal ? "blocked" : "retry",
-      leaseUntil: 0,
-      availableAt: terminal ? Number.MAX_SAFE_INTEGER : Date.now() + backoffMs,
-      lastError: String(error?.message || error || "unknown_error").slice(0, 800),
-      updatedAt: now
-    };
-    const tx = this.db.transaction(["memoryJobs", "memoryMeta", "memorySources", "memoryAssertions", "memoryPostings"], "readwrite");
-    tx.objectStore("memoryJobs").put(updated);
-    tx.objectStore("memoryMeta").put({ key: "lastError", value: updated.lastError, at: updated.updatedAt, sourceId: job.sourceId });
-    if (terminal) {
-      // A terminally blocked source will never reach model validation.
-      // Its provisional (regex-origin) assertions must not survive as de
-      // facto memory: purge them with their postings and mark the source
-      // so a later re-stage or retryFailedJobs can reactivate extraction.
-      const sources = tx.objectStore("memorySources");
-      const assertions = tx.objectStore("memoryAssertions");
-      const postings = tx.objectStore("memoryPostings");
-      const source = await requestPromise(sources.get(job.sourceId));
-      if (source && source.status === "pending") {
-        source.status = "blocked";
-        source.updatedAt = now;
-        sources.put(source);
+    return this.enqueue(`chat:${job.chatId || "global"}`, async () => {
+      const attempts = Number(job.attempts || 1);
+      const backoffMs = Math.min(60 * 60 * 1000, 30_000 * (2 ** Math.max(0, attempts - 1)));
+      const terminal = blocked || attempts >= 5;
+      const now = new Date().toISOString();
+      const updated = {
+        ...job,
+        state: terminal ? "blocked" : "retry",
+        leaseUntil: 0,
+        availableAt: terminal ? Number.MAX_SAFE_INTEGER : Date.now() + backoffMs,
+        lastError: String(error?.message || error || "unknown_error").slice(0, 800),
+        updatedAt: now
+      };
+      const tx = this.db.transaction(["memoryJobs", "memoryMeta", "memorySources", "memoryAssertions", "memoryPostings"], "readwrite");
+      tx.objectStore("memoryJobs").put(updated);
+      tx.objectStore("memoryMeta").put({ key: "lastError", value: updated.lastError, at: updated.updatedAt, sourceId: job.sourceId });
+      if (terminal) {
+        const sources = tx.objectStore("memorySources");
+        const assertions = tx.objectStore("memoryAssertions");
+        const postings = tx.objectStore("memoryPostings");
+        const source = await requestPromise(sources.get(job.sourceId));
+        if (source && source.status === "pending") {
+          source.status = "blocked";
+          source.updatedAt = now;
+          sources.put(source);
+        }
+        const stale = await requestPromise(assertions.index("sourceId").getAll(IDBKeyRange.only(job.sourceId)), []);
+        for (const item of stale) {
+          const itemPostings = await requestPromise(postings.index("assertionId").getAll(IDBKeyRange.only(item.assertionId)), []);
+          itemPostings.forEach(posting => postings.delete(posting.postingId));
+          assertions.delete(item.assertionId);
+        }
       }
-      const stale = await requestPromise(assertions.index("sourceId").getAll(IDBKeyRange.only(job.sourceId)), []);
-      for (const item of stale) {
-        const itemPostings = await requestPromise(postings.index("assertionId").getAll(IDBKeyRange.only(item.assertionId)), []);
-        itemPostings.forEach(posting => postings.delete(posting.postingId));
-        assertions.delete(item.assertionId);
-      }
-    }
-    await transactionPromise(tx);
-    return true;
+      await transactionPromise(tx);
+      return true;
+    });
   }
 
   async getNextJobDelay() {
@@ -349,33 +366,38 @@ class MemoryStore {
       candidates = await requestPromise(assertions.index("chatId").getAll(IDBKeyRange.only(chatId)), []);
     }
     await transactionPromise(tx);
-    return candidates.filter(Boolean);
+    return candidates.filter(item => item && item.chatId === chatId);
   }
 
   async markMissingMessages(chatId, activeMessageIds) {
     if (!this.ready) return 0;
-    const keep = new Set(activeMessageIds || []);
-    const tx = this.db.transaction(["memorySources", "memoryAssertions"], "readwrite");
-    const sources = tx.objectStore("memorySources");
-    const assertions = tx.objectStore("memoryAssertions");
-    const records = await requestPromise(sources.index("chatId").getAll(IDBKeyRange.only(chatId)), []);
-    let hidden = 0;
-    for (const source of records) {
-      if (keep.has(source.messageId) || source.status === "superseded") continue;
-      source.status = "superseded";
-      source.updatedAt = new Date().toISOString();
-      sources.put(source);
-      const items = await requestPromise(assertions.index("sourceId").getAll(IDBKeyRange.only(source.sourceId)), []);
-      for (const item of items) {
-        item.visibility = "hidden";
-        item.stateStatus = "superseded";
-        item.updatedAt = source.updatedAt;
-        assertions.put(item);
-        hidden++;
+    return this.enqueue(`chat:${chatId}`, async () => {
+      const keep = new Set(activeMessageIds || []);
+      const tx = this.db.transaction(["memorySources", "memoryAssertions", "memoryPostings"], "readwrite");
+      const sources = tx.objectStore("memorySources");
+      const assertions = tx.objectStore("memoryAssertions");
+      const postings = tx.objectStore("memoryPostings");
+      const records = await requestPromise(sources.index("chatId").getAll(IDBKeyRange.only(chatId)), []);
+      let hidden = 0;
+      for (const source of records) {
+        if (keep.has(source.messageId) || source.status === "superseded") continue;
+        source.status = "superseded";
+        source.updatedAt = new Date().toISOString();
+        sources.put(source);
+        const items = await requestPromise(assertions.index("sourceId").getAll(IDBKeyRange.only(source.sourceId)), []);
+        for (const item of items) {
+          item.visibility = "hidden";
+          item.stateStatus = "superseded";
+          item.updatedAt = source.updatedAt;
+          assertions.put(item);
+          const stalePostingKeys = await requestPromise(postings.index("assertionId").getAllKeys(IDBKeyRange.only(item.assertionId)), []);
+          for (const pk of stalePostingKeys) postings.delete(pk);
+          hidden++;
+        }
       }
-    }
-    await transactionPromise(tx);
-    return hidden;
+      await transactionPromise(tx);
+      return hidden;
+    });
   }
 
   async getStats(chatId = null) {
@@ -442,18 +464,21 @@ class MemoryStore {
   }
 
   async resetChatIndex(chatId, reason = "rebuild") {
-    const snapshotId = await this.createSnapshot(chatId, reason);
-    if (!snapshotId) return null;
-    const names = ["memorySources", "memoryAssertions", "memoryPostings", "memoryJobs"];
-    const tx = this.db.transaction(names, "readwrite", { durability: "strict" });
-    for (const name of names) {
-      const store = tx.objectStore(name);
-      const records = await requestPromise(store.index("chatId").getAll(IDBKeyRange.only(chatId)), []);
-      const keyPath = store.keyPath;
-      for (const record of records) store.delete(record[keyPath]);
-    }
-    await transactionPromise(tx);
-    return snapshotId;
+    if (!this.ready || !chatId) return null;
+    return this.enqueue(`chat:${chatId}`, async () => {
+      const snapshotId = await this.createSnapshot(chatId, reason);
+      if (!snapshotId) return null;
+      const names = ["memorySources", "memoryAssertions", "memoryPostings", "memoryJobs"];
+      const tx = this.db.transaction(names, "readwrite", { durability: "strict" });
+      for (const name of names) {
+        const store = tx.objectStore(name);
+        const records = await requestPromise(store.index("chatId").getAll(IDBKeyRange.only(chatId)), []);
+        const keyPath = store.keyPath;
+        for (const record of records) store.delete(record[keyPath]);
+      }
+      await transactionPromise(tx);
+      return snapshotId;
+    });
   }
 
   async restoreSnapshot(snapshotId) {
@@ -462,23 +487,25 @@ class MemoryStore {
     const snapshot = await requestPromise(read.objectStore("memorySnapshots").get(snapshotId));
     await transactionPromise(read);
     if (!snapshot?.chatId) return false;
-    const names = ["memorySources", "memoryAssertions", "memoryPostings", "memoryJobs"];
-    const tx = this.db.transaction(names, "readwrite", { durability: "strict" });
-    for (const name of names) {
-      const store = tx.objectStore(name);
-      const current = await requestPromise(store.index("chatId").getAll(IDBKeyRange.only(snapshot.chatId)), []);
-      const keyPath = store.keyPath;
-      for (const record of current) store.delete(record[keyPath]);
-      const snapshotField = {
-        memorySources: "sources",
-        memoryAssertions: "assertions",
-        memoryPostings: "postings",
-        memoryJobs: "jobs"
-      }[name];
-      for (const record of (snapshot[snapshotField] || [])) store.put(record);
-    }
-    await transactionPromise(tx);
-    return true;
+    return this.enqueue(`chat:${snapshot.chatId}`, async () => {
+      const names = ["memorySources", "memoryAssertions", "memoryPostings", "memoryJobs"];
+      const tx = this.db.transaction(names, "readwrite", { durability: "strict" });
+      for (const name of names) {
+        const store = tx.objectStore(name);
+        const current = await requestPromise(store.index("chatId").getAll(IDBKeyRange.only(snapshot.chatId)), []);
+        const keyPath = store.keyPath;
+        for (const record of current) store.delete(record[keyPath]);
+        const snapshotField = {
+          memorySources: "sources",
+          memoryAssertions: "assertions",
+          memoryPostings: "postings",
+          memoryJobs: "jobs"
+        }[name];
+        for (const record of (snapshot[snapshotField] || [])) store.put(record);
+      }
+      await transactionPromise(tx);
+      return true;
+    });
   }
 
   async exportRecords() {
@@ -493,27 +520,28 @@ class MemoryStore {
     if (!this.ready || !bundle) return 0;
     const tx = this.db.transaction(MEMORY_STORE_NAMES, "readwrite", { durability: "strict" });
     let imported = 0;
+    const clampWeight = (raw, fallback = 0.5) => {
+      const num = Number(raw);
+      return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : fallback;
+    };
     for (const name of MEMORY_STORE_NAMES) {
       if (!Array.isArray(bundle[name])) continue;
       const store = tx.objectStore(name);
+      const keyPath = store.keyPath;
       for (const record of bundle[name]) {
         if (!record || typeof record !== "object") continue;
+        if (typeof keyPath === "string" && !record[keyPath]) continue;
         let value = record;
         if (name === "memoryJobs" && record.state === "running") {
           value = { ...record, state: "retry", leaseUntil: 0, availableAt: Date.now(), updatedAt: new Date().toISOString() };
         }
         if (name === "memoryAssertions") {
-          // Imported records are untrusted input. Strip ranking fields no
-          // legit code path ever sets (pinned), clamp numeric weights and
-          // normalize enums so a crafted backup cannot hijack retrieval.
-          // Literal-evidence revalidation happens at the import call site
-          // (sanitizeImportedMemoryBundle) where message content is available.
           const { pinned, ...rest } = record;
           void pinned;
           value = {
             ...rest,
-            salience: Math.max(0, Math.min(1, Number(record.salience ?? 0.5))),
-            confidence: Math.max(0, Math.min(1, Number(record.confidence ?? 0.5))),
+            salience: clampWeight(record.salience, 0.5),
+            confidence: clampWeight(record.confidence, 0.5),
             visibility: record.visibility === "active" ? "active" : "hidden",
             stateStatus: MEMORY_STATUSES.has(record.stateStatus) ? record.stateStatus : "active",
             evidence: String(record.evidence || "").slice(0, 500),

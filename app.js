@@ -5,9 +5,12 @@ import {
   CHAT_MODES,
   DEFAULT_API_KEY,
   DEFAULT_SYSTEM_PROMPT,
+  EXECUTION_SYSTEM_PROMPT,
   ROLEPLAY_SYSTEM_PROMPT,
   CASUAL_SYSTEM_PROMPT,
   normalizeChatMode,
+  isExecutionChatMode,
+  canSwitchChatMode,
   getBasePromptForChatMode,
   getModelFamily,
   supportsThinking,
@@ -89,6 +92,11 @@ import {
   normalizeImageModelPreference,
   selectImageModel
 } from "./image-engine.js";
+import {
+  createExecutionEngine,
+  getExecutionToolDeclarations,
+  inferMimeTypeFromName
+} from "./execution-engine.js";
 import hljs from "highlight.js";
 
     // Upgrade system prompt to DIL + Canvas Artifacts standard
@@ -175,18 +183,37 @@ import hljs from "highlight.js";
       stickers: [],
       conversations: initialConversations,
       currentChatId: null,
-      isGenerating: false,
-      abortController: null,
       pendingAttachments: [],
       storageReady: false,
       modelCatalog: loadModelCatalogCache(),
       allModels: [
-        { group: "OpenCode Go", models: ["deepseek-r1", "deepseek-v3", "qwen-2.5-coder-32b", "glm-4-9b-chat", "kimi-k1.5", "minimax-01"] },
+        { group: "OpenCode Go", models: DEFAULT_OPENCODE_MODELS.map(m => m.id) },
         { group: "Gemma 4", models: ["gemma-4-31b-it", "gemma-4-26b-a4b-it"] },
         { group: "Gemini 3", models: ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash", "gemini-3.1-pro-preview", "gemini-3.1-flash-lite"] },
         { group: "Gemini 2.5", models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"] }
       ]
     };
+    const activeGenerations = new Map();
+    const pendingSendChats = new Set();
+    const chatDrafts = new Map();
+    let userSelectedChatDuringBoot = false;
+    function isChatGenerating(chatId = state.currentChatId) {
+      return Boolean(chatId && (activeGenerations.has(chatId) || pendingSendChats.has(chatId)));
+    }
+    function getChatGeneration(chatId = state.currentChatId) {
+      return chatId ? activeGenerations.get(chatId) || null : null;
+    }
+    function getChatAbortSignal(chatId = state.currentChatId) {
+      return getChatGeneration(chatId)?.abortController?.signal || null;
+    }
+    function setChatStatus(chatId, statusText = "") {
+      const targetId = chatId || state.currentChatId;
+      const session = targetId ? activeGenerations.get(targetId) : null;
+      if (session) session.statusText = String(statusText || "");
+      if (targetId === state.currentChatId) {
+        composerStatus.textContent = String(statusText || "");
+      }
+    }
     let memoryStore = null;
     let memoryPipeline = null;
 
@@ -195,6 +222,7 @@ import hljs from "highlight.js";
     const btnToggleSidebar = document.getElementById("btn-toggle-sidebar");
     const btnExpandSidebar = document.getElementById("btn-expand-sidebar");
     const btnNewChat = document.getElementById("btn-new-chat");
+    const btnNewAgenticChat = document.getElementById("btn-new-agentic-chat");
     const modelDropdownWrap = document.getElementById("model-dropdown-wrap");
     const customSelectBtn = document.getElementById("custom-select-btn");
     const selectedModelText = document.getElementById("selected-model-text");
@@ -311,6 +339,15 @@ import hljs from "highlight.js";
 
     // Lateral Canvas Workbench State & Elements
     const artifactManager = createArtifactManager();
+    const executionEngine = createExecutionEngine({
+      storageManager: StorageManager,
+      workerUrl: "./workers/pyodide-worker.js",
+      onStatus: (statusText, chatId) => {
+        if (statusText) {
+          setChatStatus(chatId || state.currentChatId, statusText);
+        }
+      }
+    });
     let canvasConsoleLogs = [];
     let currentCanvasTab = "preview";
 
@@ -438,12 +475,19 @@ import hljs from "highlight.js";
       }
     }
 
-    async function observeCurrentConversationMemory({ runNow = false } = {}) {
-      const chat = getCurrentChat();
+    async function observeCurrentConversationMemory(targetChat = getCurrentChat(), { runNow = false } = {}) {
+      let chat = targetChat;
+      let options = { runNow };
+      if (targetChat && typeof targetChat === "object" && !("id" in targetChat) && "runNow" in targetChat) {
+        options = targetChat;
+        chat = getCurrentChat();
+      }
       if (!chat || !memoryPipeline || !state.memoryEnabled) return;
       await memoryPipeline.observeConversation(chat);
-      if (runNow) await memoryPipeline.run({ maxBatches: 1 });
-      await updateMemoryStatus();
+      if (options.runNow) await memoryPipeline.run({ maxBatches: 1 });
+      if (!state.currentChatId || chat.id === state.currentChatId) {
+        await updateMemoryStatus();
+      }
     }
 
     function getConfiguredApiKey() {
@@ -507,25 +551,44 @@ import hljs from "highlight.js";
     function updateChatModeUI(chat = getCurrentChat()) {
       const mode = getChatModeForChat(chat);
       const conf = CHAT_MODES[mode] || CHAT_MODES.study;
+      const msgCount = Array.isArray(chat?.messages) ? chat.messages.length : 0;
+      const lockedExecution = mode === "execution";
       if (badgeChatMode) {
         badgeChatMode.textContent = conf.shortLabel;
         badgeChatMode.dataset.mode = mode;
-        badgeChatMode.title = `Modo: ${conf.label}. Clic para alternar.`;
+        badgeChatMode.title = lockedExecution
+          ? `Modo fijo: ${conf.label} (inmutable durante todo el chat)`
+          : `Modo: ${conf.label}.`;
       }
       if (sbChatMode) {
         sbChatMode.value = mode;
+        sbChatMode.disabled = lockedExecution;
+        const execOpt = sbChatMode.querySelector('option[value="execution"]');
+        if (execOpt) {
+          execOpt.disabled = mode !== "execution";
+        }
+        sbChatMode.dispatchEvent(new Event("select:sync"));
       }
       if (chatModeNote) {
-        chatModeNote.textContent = conf.description;
+        chatModeNote.textContent = lockedExecution
+          ? `${conf.description} (Modo fijo de esta sesión.)`
+          : conf.description;
       }
     }
 
     async function setChatMode(newMode, { updatePrompt = true } = {}) {
       const mode = normalizeChatMode(newMode);
       const chat = getCurrentChat();
-      if (!chat) return;
+      if (!chat) return false;
 
       const previousMode = normalizeChatMode(chat.chatMode);
+      const msgCount = Array.isArray(chat.messages) ? chat.messages.length : 0;
+      if (!canSwitchChatMode(previousMode, mode, msgCount)) {
+        updateChatModeUI(chat);
+        showToast("El Modo Agéntico se elige al iniciar un chat nuevo y no puede cambiarse durante la conversación.", "error");
+        return false;
+      }
+
       chat.chatMode = mode;
 
       if (updatePrompt) {
@@ -539,6 +602,7 @@ import hljs from "highlight.js";
 
       updateChatModeUI(chat);
       await persist({ history: false });
+      return true;
     }
 
     function getWebModeForChat(chat = getCurrentChat()) {
@@ -617,9 +681,12 @@ import hljs from "highlight.js";
 
     function supportsNativeFunctionCalling(modelName = state.model) {
       const clean = String(modelName || "").replace(/^models\//i, "").toLowerCase();
+      const inOpenCodeGroup = state.allModels.some(
+        group => group.group === "OpenCode Go" && group.models.some(m => String(m || "").toLowerCase() === clean)
+      );
       // Gemma builds do not reliably support functionDeclarations; they get
-      // the text protocol instead (extractImageToolBlocks after the turn).
-      return /^gemini-(?:2\.5|3)/.test(clean) || isOpenCodeModel(clean);
+      // the text protocol instead (extractImageToolBlocks / Python fence fallback).
+      return /^gemini-(?:2\.5|3|4)/.test(clean) || isOpenCodeModel(clean) || inOpenCodeGroup;
     }
 
     function updateStickerModeUI() {
@@ -709,9 +776,10 @@ import hljs from "highlight.js";
       const explicit = String(state.cfApiBase || "").trim();
       if (explicit) return explicit;
       // api.cloudflare.com rejects browser CORS preflight (405 on OPTIONS).
-      // In dev the Vite proxy /api/cf bridges it; in a statically served PWA
-      // a deployed CORS proxy Worker is needed (see scripts/cf-proxy-worker.js).
-      if (import.meta.env?.DEV) return "/api/cf";
+      // Both Vite dev (/api/cf) and Cloudflare Pages Functions (/api/cf) bridge it.
+      if (import.meta.env?.DEV || (typeof window !== "undefined" && window.location?.protocol?.startsWith("http") && !window.__TAURI_INTERNALS__)) {
+        return "/api/cf";
+      }
       return "https://api.cloudflare.com/client/v4";
     }
 
@@ -732,7 +800,7 @@ import hljs from "highlight.js";
         chip.className = "image-reference-chip";
         const label = document.createElement("span");
         label.className = "image-reference-label";
-        label.textContent = `${reference.kind === "scene" ? "🏞" : "👤"} ${reference.name}`;
+        label.textContent = `${reference.kind === "scene" ? "[Escenario]" : "[Personaje]"} ${reference.name}`;
         label.title = reference.description || reference.name;
         const remove = document.createElement("button");
         remove.type = "button";
@@ -786,12 +854,12 @@ import hljs from "highlight.js";
       showToast(`Ilustraciones: ${IMAGE_TOOL_MODES[normalized].label}.`);
     }
 
-    async function setImageStyleForChat(value) {
-      const chat = getCurrentChat();
+    async function setImageStyleForChat(value, targetChat = getCurrentChat()) {
+      const chat = targetChat;
       if (!chat || !sbImageStyle) return;
       chat.imageStyle = String(value || "").trim().slice(0, 400);
-      await persist({ history: true });
-      updateImageModeUI();
+      await persist({ history: true, chat });
+      if (chat.id === state.currentChatId) updateImageModeUI();
     }
 
     async function setImageModelForChat(value) {
@@ -859,7 +927,11 @@ import hljs from "highlight.js";
         c: "text/plain", h: "text/plain", cpp: "text/plain", hpp: "text/plain",
         go: "text/plain", rs: "text/plain", swift: "text/plain", kt: "text/plain",
         sql: "text/plain", yaml: "text/plain", yml: "text/plain", toml: "text/plain",
-        log: "text/plain", ini: "text/plain", rtf: "application/rtf", pdf: "application/pdf"
+        log: "text/plain", ini: "text/plain", rtf: "application/rtf", pdf: "application/pdf",
+        docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        zip: "application/zip"
       };
       return mappings[extension] || type || "application/octet-stream";
     }
@@ -1156,9 +1228,10 @@ import hljs from "highlight.js";
       try {
         await memoryPipeline?.waitForIdle();
         await StorageManager.flush();
-        const [conversations, attachments, stickers, revisions, memoryV2] = await Promise.all([
+        const [conversations, attachments, generatedFiles, stickers, revisions, memoryV2] = await Promise.all([
           StorageManager.getAllConversations(true),
           StorageManager.getAllAttachments(),
+          StorageManager.getAllGeneratedFiles(),
           StorageManager.getAllStickers(true),
           StorageManager.getAllRevisions(),
           memoryStore?.exportRecords() || Promise.resolve({})
@@ -1175,6 +1248,21 @@ import hljs from "highlight.js";
             createdAt: attachment.createdAt,
             remoteFile: attachment.remoteFile || null,
             data: await blobToDataUrl(attachment.blob)
+          });
+        }
+        const serializedGeneratedFiles = [];
+        for (const gf of generatedFiles) {
+          if (!gf?.blob) continue;
+          serializedGeneratedFiles.push({
+            fileId: gf.fileId,
+            chatId: gf.chatId,
+            messageId: gf.messageId || "",
+            name: gf.name,
+            path: gf.path,
+            mime: gf.mime,
+            size: gf.size,
+            createdAt: gf.createdAt,
+            data: await blobToDataUrl(gf.blob)
           });
         }
         const serializedStickers = [];
@@ -1197,10 +1285,11 @@ import hljs from "highlight.js";
         }
         const bundle = {
           format: "studio-ai-backup",
-          schemaVersion: 4,
+          schemaVersion: 5,
           exportedAt: new Date().toISOString(),
           conversations,
           attachments: serializedAttachments,
+          generatedFiles: serializedGeneratedFiles,
           stickers: serializedStickers,
           revisions,
           memoryV2
@@ -1235,9 +1324,15 @@ import hljs from "highlight.js";
         if (bundle?.format !== "studio-ai-backup" || !Array.isArray(bundle.conversations)) {
           throw new Error("Formato de respaldo no reconocido");
         }
+        for (const [runningChatId, session] of activeGenerations.entries()) {
+          session.discardOnAbort = true;
+          session.abortController?.abort();
+          executionEngine.terminate(runningChatId, "Importación de respaldo");
+        }
         const validChats = bundle.conversations.filter(chat => chat?.id && Array.isArray(chat.messages));
         const chatIdMap = new Map();
         const attachmentIdMap = new Map();
+        const generatedFileIdMap = new Map();
         const stickerIdMap = new Map();
         const memorySafeChatIds = new Set();
         let conflictCopies = 0;
@@ -1305,6 +1400,13 @@ import hljs from "highlight.js";
           const targetId = mappedChatId !== item.chatId || existing ? makeId("att_imported") : item.id;
           attachmentIdMap.set(`${item.chatId}|${item.id}`, targetId);
         }
+        for (const item of (bundle.generatedFiles || [])) {
+          const mappedChatId = chatIdMap.get(item?.chatId);
+          if (!item?.fileId || !mappedChatId) continue;
+          const existing = await StorageManager.getGeneratedFile(item.fileId);
+          const targetId = mappedChatId !== item.chatId || existing ? makeId("file_imported") : item.fileId;
+          generatedFileIdMap.set(`${item.chatId}|${item.fileId}`, targetId);
+        }
 
         let importedChats = 0;
         for (const chat of validChats) {
@@ -1317,11 +1419,29 @@ import hljs from "highlight.js";
             copy.importedFromChatId = chat.id;
             copy.importedAt = new Date().toISOString();
           }
+          if (Array.isArray(copy.imageReferences)) {
+            copy.imageReferences = copy.imageReferences.map(ref => ({
+              ...ref,
+              attachmentId: attachmentIdMap.get(`${chat.id}|${ref.attachmentId}`) || ref.attachmentId
+            }));
+          }
           for (const message of copy.messages) {
             if (Array.isArray(message.attachments)) {
               message.attachments = message.attachments.map(attachment => ({
                 ...attachment,
                 id: attachmentIdMap.get(`${chat.id}|${attachment.id}`) || attachment.id
+              }));
+            }
+            if (Array.isArray(message.images)) {
+              message.images = message.images.map(img => ({
+                ...img,
+                attachmentId: attachmentIdMap.get(`${chat.id}|${img.attachmentId}`) || img.attachmentId
+              }));
+            }
+            if (Array.isArray(message.generatedFiles)) {
+              message.generatedFiles = message.generatedFiles.map(gf => ({
+                ...gf,
+                fileId: generatedFileIdMap.get(`${chat.id}|${gf.fileId}`) || gf.fileId
               }));
             }
             if (Array.isArray(message.stickers)) {
@@ -1343,6 +1463,15 @@ import hljs from "highlight.js";
           const { data, ...metadata } = item;
           const saved = await StorageManager.saveAttachment({ ...metadata, id: mappedId, chatId: mappedChatId, blob, size: blob.size });
           if (saved) importedAttachments++;
+        }
+        for (const item of (bundle.generatedFiles || [])) {
+          if (!item?.fileId || !item?.data) continue;
+          const mappedChatId = chatIdMap.get(item.chatId);
+          const mappedId = generatedFileIdMap.get(`${item.chatId}|${item.fileId}`);
+          if (!mappedChatId || !mappedId) continue;
+          const blob = dataUrlToBlob(item.data, item.mime);
+          const { data, ...metadata } = item;
+          await StorageManager.saveGeneratedFile({ ...metadata, fileId: mappedId, chatId: mappedChatId, blob, size: blob.size });
         }
         let importedRevisions = 0;
         for (const revision of (bundle.revisions || [])) {
@@ -1418,7 +1547,7 @@ import hljs from "highlight.js";
       renderChatList();
       if (!state.currentChatId && state.conversations[0]) selectChat(state.conversations[0].id);
       await updateStorageHealth();
-      showToast(`${restored} conversaciones restauradas.`);
+      showToast(`${restored} ${restored === 1 ? "conversación restaurada" : "conversaciones restauradas"}.`);
     }
 
     async function restoreLatestConversationRevision() {
@@ -1445,7 +1574,7 @@ import hljs from "highlight.js";
     }
 
     function updateSendAvailability() {
-      btnSend.disabled = !state.isGenerating && !promptInput.value.trim() && state.pendingAttachments.length === 0;
+      btnSend.disabled = !isChatGenerating(state.currentChatId) && !promptInput.value.trim() && state.pendingAttachments.length === 0;
     }
 
     function renderPendingAttachments() {
@@ -1521,7 +1650,7 @@ import hljs from "highlight.js";
           blob: file.slice(0, file.size, normalizeMimeType(file.name, file.type))
         };
         if (await StorageManager.saveAttachment(record)) {
-          if (state.currentChatId === targetChatId) {
+          if (state.currentChatId === targetChatId && !state.pendingAttachments.some(item => item.id === record.id)) {
             state.pendingAttachments.push({ ...attachmentMetadata(record), blob: record.blob });
           }
           added++;
@@ -1553,7 +1682,9 @@ import hljs from "highlight.js";
       if (state.currentChatId !== requestedChat) return;
       state.pendingAttachments = records.map(record => ({ ...attachmentMetadata(record), blob: record.blob }));
       renderPendingAttachments();
-      composerStatus.textContent = state.pendingAttachments.length ? `${state.pendingAttachments.length} archivo${state.pendingAttachments.length === 1 ? " preparado" : "s preparados"}` : "";
+      if (!isChatGenerating(requestedChat)) {
+        composerStatus.textContent = state.pendingAttachments.length ? `${state.pendingAttachments.length} archivo${state.pendingAttachments.length === 1 ? " preparado" : "s preparados"}` : "";
+      }
     }
 
     function closeAttachmentPreview() {
@@ -1563,47 +1694,71 @@ import hljs from "highlight.js";
       previewObjectUrl = null;
     }
 
-    async function openAttachmentPreview(id) {
-      const record = await StorageManager.getAttachment(id);
+    async function openBlobRecordPreview(record) {
       if (!record?.blob) return showToast("El archivo original no está disponible.", "error");
       closeAttachmentPreview();
       previewObjectUrl = URL.createObjectURL(record.blob);
+      const mime = record.type || record.mime || "";
+      const size = Number(record.size || record.blob.size || 0);
       attachmentPreviewTitle.textContent = record.name;
-      attachmentPreviewMeta.textContent = `${record.type || "archivo"} · ${formatBytes(record.size || record.blob.size)}`;
+      attachmentPreviewMeta.textContent = `${mime || "archivo"} · ${formatBytes(size)}`;
       attachmentPreviewDownload.href = previewObjectUrl;
       attachmentPreviewDownload.download = record.name;
-      const type = record.type || "";
-      if (type.startsWith("image/")) {
+      if (mime.startsWith("image/")) {
         const image = document.createElement("img");
         image.src = previewObjectUrl;
         image.alt = record.name;
         attachmentPreviewBody.appendChild(image);
-      } else if (type.startsWith("video/")) {
+      } else if (mime.startsWith("video/")) {
         const video = document.createElement("video");
         video.src = previewObjectUrl;
         video.controls = true;
         attachmentPreviewBody.appendChild(video);
-      } else if (type.startsWith("audio/")) {
+      } else if (mime.startsWith("audio/")) {
         const audio = document.createElement("audio");
         audio.src = previewObjectUrl;
         audio.controls = true;
         attachmentPreviewBody.appendChild(audio);
-      } else if (type === "application/pdf") {
+      } else if (mime === "application/pdf") {
         const frame = document.createElement("iframe");
+        frame.sandbox = "";
         frame.src = previewObjectUrl;
         frame.title = record.name;
         attachmentPreviewBody.appendChild(frame);
-      } else if (type.startsWith("text/") || MODEL_SAFE_MIME_TYPES.has(type)) {
+      } else if (mime.startsWith("text/") || MODEL_SAFE_MIME_TYPES.has(mime)) {
         const pre = document.createElement("pre");
-        pre.textContent = record.size <= 2 * 1024 * 1024 ? await record.blob.text() : "Vista previa omitida por tamaño. Descarga el original para abrirlo.";
+        pre.textContent = size <= 2 * 1024 * 1024 ? await record.blob.text() : "Vista previa omitida por tamaño. Descarga el original para abrirlo.";
         attachmentPreviewBody.appendChild(pre);
       } else {
         const empty = document.createElement("div");
         empty.className = "storage-note";
-        empty.textContent = "Este formato se conserva íntegramente, pero no tiene vista previa integrada.";
+        empty.textContent = "Este formato binario se conserva íntegramente. Usa Descargar para abrirlo en su aplicación nativa.";
         attachmentPreviewBody.appendChild(empty);
       }
       attachmentPreviewModal.classList.add("open");
+    }
+
+    async function openAttachmentPreview(id) {
+      const record = await StorageManager.getAttachment(id);
+      return openBlobRecordPreview(record);
+    }
+
+    async function openGeneratedFilePreview(fileId) {
+      const record = await StorageManager.getGeneratedFile(fileId);
+      return openBlobRecordPreview(record);
+    }
+
+    async function downloadGeneratedFile(fileId, fallbackName = "archivo") {
+      const record = await StorageManager.getGeneratedFile(fileId);
+      if (!record?.blob) return showToast("El archivo generado ya no está disponible.", "error");
+      const url = URL.createObjectURL(record.blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = record.name || fallbackName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
     // Configure Marked custom renderer for code blocks with copy button, SVG rendering, and Mermaid
@@ -1625,7 +1780,7 @@ import hljs from "highlight.js";
 
           const trimmedCode = (codeText || "").trim();
           const svgMatch = trimmedCode.match(/<svg\b[\s\S]*<\/svg>/i);
-          if (lang.toLowerCase() === "svg" || ((lang.toLowerCase() === "xml" || lang.toLowerCase() === "html" || !lang) && svgMatch)) {
+          if (lang.toLowerCase() === "svg") {
             return `<div class="dil-svg-wrapper">${svgMatch ? svgMatch[0] : trimmedCode}</div>`;
           }
 
@@ -1651,7 +1806,7 @@ import hljs from "highlight.js";
             <div class="code-block-wrapper">
               <div class="code-block-header">
                 <span class="code-lang">${escapeHtml(displayLang)}</span>
-                <button class="btn-copy-code" onclick="copyCodeBlock(this)" type="button">Copiar</button>
+                <button class="btn-copy-code" type="button">Copiar</button>
               </div>
               <pre><code class="hljs language-${escapeHtml(displayLang)}">${highlighted}</code></pre>
             </div>
@@ -1692,9 +1847,14 @@ import hljs from "highlight.js";
         gfm: true,
         walkTokens(token) {
           if (token.type === "code" && token.codeBlockStyle === "indented") {
-            token.type = "html";
-            token.block = true;
-            token.text = token.raw;
+            const trimmed = (token.raw || "").trim();
+            if (/^<(?!!)[a-zA-Z][\s\S]*>$/.test(trimmed)) {
+              token.type = "html";
+              token.block = true;
+              token.text = token.raw;
+            } else {
+              token.codeBlockStyle = undefined;
+            }
           }
           if (token.type === "html" && token.text) {
             token.text = renderMarkdownInHtml(token.text);
@@ -1703,13 +1863,13 @@ import hljs from "highlight.js";
       });
     }
 
-    // Copy Code Block Helper (con fallback para conexiones LAN no-HTTPS)
+    // Copy Code Block Helper (delegated so DOMPurify never strips the handler)
     window.copyCodeBlock = function(btn) {
       const codeWrapper = btn.closest('.code-block-wrapper');
-      const code = codeWrapper ? codeWrapper.querySelector('code').textContent : '';
+      const code = codeWrapper ? codeWrapper.querySelector('code')?.textContent || '' : '';
       const feedback = () => {
         const orig = btn.textContent;
-        btn.textContent = 'Copiado ✓';
+        btn.textContent = 'Copiado';
         setTimeout(() => { btn.textContent = orig; }, 2000);
       };
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1718,6 +1878,14 @@ import hljs from "highlight.js";
         fallbackCopy(code, feedback);
       }
     };
+    messagesInner.addEventListener("click", (event) => {
+      const copyBtn = event.target.closest(".btn-copy-code");
+      if (copyBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        window.copyCodeBlock(copyBtn);
+      }
+    });
 
     function fallbackCopy(text, cb) {
       const ta = document.createElement("textarea");
@@ -1740,7 +1908,14 @@ import hljs from "highlight.js";
       const dilResult = preprocessDIL(rawText);
       let text = dilResult.text;
 
-      // 0. Protect and render Canvas Artifact Cards
+      // 0. Protect fenced/inline code blocks, then render Canvas Artifact Cards
+      const codeFences = [];
+      let codeFenceIdx = 0;
+      text = text.replace(/```[\s\S]*?```|`[^`\n]+`/g, (match) => {
+        const key = `REVERIECODEPROTECT${codeFenceIdx++}END`;
+        codeFences.push({ key, raw: match });
+        return key;
+      });
       const artifactCards = [];
       let artIdx = 0;
 
@@ -1925,7 +2100,12 @@ import hljs from "highlight.js";
         return key;
       });
 
-      // 3. Parse Markdown. Raw HTML is allowed only through the sanitizer
+      // 3. Restore protected code fences before Markdown parsing so $...$ inside code is preserved
+      for (const cf of codeFences) {
+        text = text.replace(cf.key, () => cf.raw);
+      }
+
+      // 4. Parse Markdown. Raw HTML is allowed only through the sanitizer
       // allowlist below; model output must never gain script/IPC execution.
       let parsed = window.marked ? window.marked.parse(text) : escapeHtml(text).replace(/\n/g, "<br>");
 
@@ -1948,6 +2128,7 @@ import hljs from "highlight.js";
         ADD_ATTR: DIL_ALLOWED_ATTRS,
         ALLOW_DATA_ATTR: true,
         ALLOW_UNKNOWN_PROTOCOLS: false,
+        SANITIZE_NAMED_PROPS: true,
         FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form", "textarea", "select", "option", "link", "meta", "base"]
       });
     }
@@ -2033,6 +2214,209 @@ import hljs from "highlight.js";
         }
         container.appendChild(row);
       }
+    }
+
+    function renderExecutionLogs(container, logs = []) {
+      container.replaceChildren();
+      const entries = Array.isArray(logs) ? logs : [];
+      container.hidden = entries.length === 0;
+      for (const entry of entries) {
+        const details = document.createElement("details");
+        details.className = "execution-accordion";
+        if (entry.status === "running" || entry.status === "error") details.open = true;
+
+        const summary = document.createElement("summary");
+        summary.className = "execution-accordion-summary";
+
+        const left = document.createElement("div");
+        left.className = "execution-summary-left";
+        const title = document.createElement("span");
+        title.textContent = entry.title || "Ejecución Python";
+        left.appendChild(title);
+
+        const pill = document.createElement("span");
+        pill.className = "execution-status-pill";
+        pill.dataset.state = entry.status || "done";
+        pill.textContent = entry.status === "running"
+          ? "Ejecutando…"
+          : entry.status === "error"
+            ? "Error"
+            : `Completado · ${entry.durationMs || 0} ms`;
+
+        summary.append(left, pill);
+
+        const body = document.createElement("div");
+        body.className = "execution-accordion-body";
+
+        const tabs = document.createElement("div");
+        tabs.className = "execution-tabs";
+        const tabCode = document.createElement("button");
+        tabCode.type = "button";
+        tabCode.className = "execution-tab-btn";
+        tabCode.textContent = "Código Python";
+        const tabConsole = document.createElement("button");
+        tabConsole.type = "button";
+        tabConsole.className = "execution-tab-btn";
+        tabConsole.textContent = "Consola (stdout/stderr)";
+        tabs.append(tabCode, tabConsole);
+
+        const codePane = document.createElement("pre");
+        codePane.className = "execution-pane";
+        const codeEl = document.createElement("code");
+        codeEl.className = "language-python";
+        codeEl.textContent = entry.code || "";
+        if (typeof hljs !== "undefined") {
+          try {
+            codeEl.innerHTML = hljs.highlight(entry.code || "", { language: "python" }).value;
+          } catch {}
+        }
+        codePane.appendChild(codeEl);
+
+        const consolePane = document.createElement("div");
+        consolePane.className = "execution-pane";
+        const stdoutEl = document.createElement("div");
+        stdoutEl.textContent = entry.stdout || (entry.status === "running" ? "Esperando salida…" : "(Sin salida estándar)");
+        consolePane.appendChild(stdoutEl);
+        if (entry.stderr) {
+          const stderrEl = document.createElement("div");
+          stderrEl.className = "execution-pane-stderr";
+          stderrEl.textContent = entry.stderr;
+          consolePane.appendChild(stderrEl);
+        }
+
+        const showConsoleFirst = entry.status === "error" || Boolean(entry.stderr);
+        if (showConsoleFirst) {
+          tabConsole.classList.add("active");
+          consolePane.classList.add("active");
+        } else {
+          tabCode.classList.add("active");
+          codePane.classList.add("active");
+        }
+
+        tabCode.addEventListener("click", () => {
+          tabCode.classList.add("active");
+          tabConsole.classList.remove("active");
+          codePane.classList.add("active");
+          consolePane.classList.remove("active");
+        });
+        tabConsole.addEventListener("click", () => {
+          tabConsole.classList.add("active");
+          tabCode.classList.remove("active");
+          consolePane.classList.add("active");
+          codePane.classList.remove("active");
+        });
+
+        body.append(tabs, codePane, consolePane);
+        details.append(summary, body);
+        container.appendChild(details);
+      }
+    }
+
+    function createExecutionTracesElement(logs = []) {
+      const container = document.createElement("div");
+      container.className = "execution-traces-container";
+      renderExecutionLogs(container, logs);
+      return container;
+    }
+
+    function renderGeneratedCharts(container, files = []) {
+      container.replaceChildren();
+      const images = (Array.isArray(files) ? files : []).filter(f => f && (f.isImage || (f.mime || "").startsWith("image/")));
+      container.hidden = images.length === 0;
+      for (const file of images) {
+        if (!file.fileId) continue;
+        const card = document.createElement("div");
+        card.className = "generated-chart-card";
+
+        const img = document.createElement("img");
+        img.alt = file.name || "Gráfica generada";
+        img.addEventListener("click", () => openGeneratedFilePreview(file.fileId));
+
+        const caption = document.createElement("div");
+        caption.className = "generated-chart-caption";
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = file.name || "grafica.png";
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = "generated-file-btn";
+        dlBtn.textContent = "Descargar";
+        dlBtn.addEventListener("click", () => downloadGeneratedFile(file.fileId, file.name));
+        caption.append(nameSpan, dlBtn);
+
+        card.append(img, caption);
+        container.appendChild(card);
+
+        StorageManager.getGeneratedFile(file.fileId).then(record => {
+          if (!record?.blob || !img.isConnected) return;
+          const url = URL.createObjectURL(record.blob);
+          img.src = url;
+          img.onload = () => URL.revokeObjectURL(url);
+          img.onerror = () => URL.revokeObjectURL(url);
+        });
+      }
+    }
+
+    function createGeneratedChartsTray(files = []) {
+      const tray = document.createElement("div");
+      tray.className = "generated-charts-tray";
+      renderGeneratedCharts(tray, files);
+      return tray;
+    }
+
+    function renderGeneratedFiles(container, files = []) {
+      container.replaceChildren();
+      const entries = Array.isArray(files) ? files : [];
+      container.hidden = entries.length === 0;
+      for (const file of entries) {
+        if (!file?.fileId) continue;
+        const card = document.createElement("div");
+        card.className = "generated-file-card";
+
+        const head = document.createElement("div");
+        head.className = "generated-file-head";
+        const name = document.createElement("span");
+        name.className = "generated-file-name";
+        name.textContent = file.name || "archivo";
+        name.title = file.path || file.name || "";
+
+        const ext = document.createElement("span");
+        ext.className = "generated-file-ext";
+        const extLabel = String(file.name || "").split(".").pop()?.toUpperCase() || "FILE";
+        ext.textContent = extLabel.slice(0, 6);
+        head.append(name, ext);
+
+        const meta = document.createElement("div");
+        meta.className = "generated-file-meta";
+        const sizeEl = document.createElement("span");
+        sizeEl.textContent = formatBytes(Number(file.size || 0));
+
+        const actions = document.createElement("div");
+        actions.className = "generated-file-actions";
+        const btnPreview = document.createElement("button");
+        btnPreview.type = "button";
+        btnPreview.className = "generated-file-btn";
+        btnPreview.textContent = "Ver";
+        btnPreview.addEventListener("click", () => openGeneratedFilePreview(file.fileId));
+
+        const btnDownload = document.createElement("button");
+        btnDownload.type = "button";
+        btnDownload.className = "generated-file-btn";
+        btnDownload.textContent = "Descargar";
+        btnDownload.addEventListener("click", () => downloadGeneratedFile(file.fileId, file.name));
+
+        actions.append(btnPreview, btnDownload);
+        meta.append(sizeEl, actions);
+
+        card.append(head, meta);
+        container.appendChild(card);
+      }
+    }
+
+    function createGeneratedFilesGrid(files = []) {
+      const grid = document.createElement("div");
+      grid.className = "generated-files-grid";
+      renderGeneratedFiles(grid, files);
+      return grid;
     }
 
     
@@ -2121,6 +2505,7 @@ import hljs from "highlight.js";
     function syncChatArtifacts(chat) {
       artifactManager.clear();
       clearCanvasConsole();
+      if (canvasIframe) canvasIframe.srcdoc = "";
       if (!chat || !Array.isArray(chat.messages)) return;
       for (const msg of chat.messages) {
         if (msg.role === "model" && msg.content) {
@@ -2150,6 +2535,7 @@ import hljs from "highlight.js";
     function closeCanvas() {
       canvasPanel.hidden = true;
       canvasResizer.hidden = true;
+      if (canvasIframe) canvasIframe.srcdoc = "";
     }
 
     function renderActiveArtifact() {
@@ -2166,6 +2552,7 @@ import hljs from "highlight.js";
       if (currentCanvasTab === "preview") {
         renderCanvasIframe(art);
       } else if (currentCanvasTab === "code") {
+        if (canvasIframe) canvasIframe.srcdoc = "";
         renderCanvasCode(art);
       }
     }
@@ -2212,9 +2599,11 @@ import hljs from "highlight.js";
       }
     }
 
+    const ALLOWED_CONSOLE_LEVELS = new Set(["log", "warn", "error", "info"]);
     function addCanvasConsoleLog(level = "log", message = "", time = "") {
-      canvasConsoleLogs.push({ level, message, time });
-      if (level === "error") {
+      const safeLevel = ALLOWED_CONSOLE_LEVELS.has(String(level || "").toLowerCase()) ? String(level).toLowerCase() : "log";
+      canvasConsoleLogs.push({ level: safeLevel, message: String(message ?? ""), time });
+      if (safeLevel === "error") {
         const currentErrCount = parseInt(canvasErrorBadge.textContent || "0", 10) + 1;
         canvasErrorBadge.textContent = String(currentErrCount);
         canvasErrorBadge.hidden = false;
@@ -2223,7 +2612,7 @@ import hljs from "highlight.js";
       if (emptyEl) emptyEl.remove();
 
       const entry = document.createElement("div");
-      entry.className = `console-entry ${level}`;
+      entry.className = `console-entry ${safeLevel}`;
 
       const timeSpan = document.createElement("span");
       timeSpan.className = "console-time";
@@ -2338,9 +2727,11 @@ import hljs from "highlight.js";
         const art = artifactManager.getActive();
         if (!art) return;
         const fullHtml = prepareSandboxIframePayload(art.currentCode, art.type);
-        const blob = new Blob([fullHtml], { type: "text/html" });
+        const wrapperHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; frame-src *; "><title>${escapeHtml(art.title || "Artefacto")}</title><style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:#0d0d12;overflow:hidden;}</style></head><body><iframe sandbox="allow-scripts allow-downloads" srcdoc="${escapeHtml(fullHtml)}"></iframe></body></html>`;
+        const blob = new Blob([wrapperHtml], { type: "text/html" });
         const url = URL.createObjectURL(blob);
-        window.open(url, "_blank");
+        window.open(url, "_blank", "noopener,noreferrer");
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
       });
 
       btnCanvasClose.addEventListener("click", closeCanvas);
@@ -2373,6 +2764,7 @@ import hljs from "highlight.js";
 
       // 6. Sandbox Iframe console listener
       window.addEventListener("message", (evt) => {
+        if (!canvasIframe || evt.source !== canvasIframe.contentWindow) return;
         if (!evt.data || evt.data.type !== "reverie_canvas_console") return;
         const { level, message, time } = evt.data;
         addCanvasConsoleLog(level, message, time);
@@ -2616,10 +3008,10 @@ import hljs from "highlight.js";
     }
 
     let persistPromptTimer = null;
-    function debouncePersistChatPrompts() {
+    function debouncePersistChatPrompts(targetChat = getCurrentChat()) {
       if (persistPromptTimer) clearTimeout(persistPromptTimer);
       persistPromptTimer = setTimeout(() => {
-        persist({ history: false });
+        if (targetChat) persist({ history: false, chat: targetChat });
       }, 400);
     }
 
@@ -3077,21 +3469,31 @@ import hljs from "highlight.js";
 
       if (sbChatMode) {
         sbChatMode.addEventListener("change", async (event) => {
-          await setChatMode(event.target.value);
-          const conf = CHAT_MODES[event.target.value] || CHAT_MODES.study;
-          showToast(`Modo cambiado a: ${conf.label}`, "info");
+          const changed = await setChatMode(event.target.value);
+          if (changed) {
+            const conf = CHAT_MODES[event.target.value] || CHAT_MODES.study;
+            showToast(`Modo cambiado a: ${conf.label}`, "info");
+          }
         });
       }
 
       if (badgeChatMode) {
         badgeChatMode.addEventListener("click", async () => {
-          const currentMode = getChatModeForChat();
-          const modes = ["study", "roleplay", "casual"];
+          const chat = getCurrentChat();
+          const currentMode = getChatModeForChat(chat);
+          const msgCount = Array.isArray(chat?.messages) ? chat.messages.length : 0;
+          if (currentMode === "execution" && msgCount > 0) {
+            showToast("El Modo Agéntico es fijo durante la conversación. Usa el botón Agéntico para otro chat.", "info");
+            return;
+          }
+          const modes = msgCount > 0 ? ["study", "roleplay", "casual"] : ["study", "execution", "roleplay", "casual"];
           const nextIndex = (modes.indexOf(currentMode) + 1) % modes.length;
           const nextMode = modes[nextIndex];
-          await setChatMode(nextMode);
-          const conf = CHAT_MODES[nextMode] || CHAT_MODES.study;
-          showToast(`Modo cambiado a: ${conf.label}`, "info");
+          const changed = await setChatMode(nextMode);
+          if (changed) {
+            const conf = CHAT_MODES[nextMode] || CHAT_MODES.study;
+            showToast(`Modo cambiado a: ${conf.label}`, "info");
+          }
         });
       }
 
@@ -3117,10 +3519,12 @@ import hljs from "highlight.js";
       if (sbImageStyle) {
         let imageStylePersistFrame = 0;
         sbImageStyle.addEventListener("input", () => {
-          if (imageStylePersistFrame) return;
+          const targetChat = getCurrentChat();
+          const styleVal = sbImageStyle.value;
+          if (imageStylePersistFrame) clearTimeout(imageStylePersistFrame);
           imageStylePersistFrame = window.setTimeout(() => {
             imageStylePersistFrame = 0;
-            setImageStyleForChat(sbImageStyle.value);
+            if (targetChat) setImageStyleForChat(styleVal, targetChat);
           }, 600);
         });
       }
@@ -3342,11 +3746,16 @@ import hljs from "highlight.js";
           createNewChat({ focus: false });
         } else {
           const lastId = localStorage.getItem("agy_last_chat_id");
-          const selected = state.conversations.find(chat => chat.id === lastId) || state.conversations[0];
-          state.currentChatId = selected.id;
+          const currentExists = userSelectedChatDuringBoot && state.conversations.some(chat => chat.id === state.currentChatId);
+          const selected = currentExists
+            ? state.conversations.find(chat => chat.id === state.currentChatId)
+            : (state.conversations.find(chat => chat.id === lastId) || state.conversations[0]);
+          if (!currentExists || state.currentChatId !== selected.id) {
+            state.currentChatId = selected.id;
+            renderMessages();
+            loadDraftAttachments(selected.id);
+          }
           renderChatList();
-          renderMessages();
-          loadDraftAttachments(selected.id);
           writeLocalFallback();
         }
         await updateMemoryStatus();
@@ -3381,7 +3790,12 @@ import hljs from "highlight.js";
           opt.className = `dropdown-option ${m === state.model ? 'selected' : ''}`;
           opt.setAttribute("role", "option");
           opt.setAttribute("aria-selected", String(m === state.model));
-          opt.innerHTML = `<span>${m}</span><span class="check">✓</span>`;
+          const labelSpan = document.createElement("span");
+          labelSpan.textContent = m;
+          const checkSpan = document.createElement("span");
+          checkSpan.className = "check";
+          checkSpan.textContent = "✓";
+          opt.append(labelSpan, checkSpan);
           opt.onclick = () => {
             selectModel(m);
             modelDropdownWrap.classList.remove("open");
@@ -3562,6 +3976,8 @@ import hljs from "highlight.js";
         const serialized = JSON.stringify(state.conversations);
         if (serialized.length * 2 <= 3.5 * 1024 * 1024) {
           localStorage.setItem("agy_conversations", serialized);
+        } else {
+          localStorage.removeItem("agy_conversations");
         }
         return true;
       } catch (error) {
@@ -3570,41 +3986,57 @@ import hljs from "highlight.js";
       }
     }
 
-    async function persist({ history = true, requireDatabase = false } = {}) {
-      const currentChat = getCurrentChat();
-      setStorageStatus("saving", "Guardando");
-      const databaseSaved = currentChat && state.storageReady
-        ? await StorageManager.saveConversation(currentChat, { history })
+    async function persist({ history = true, requireDatabase = false, chat = null } = {}) {
+      const targetChat = chat || getCurrentChat();
+      const isViewingTarget = !targetChat || targetChat.id === state.currentChatId;
+      if (isViewingTarget) setStorageStatus("saving", "Guardando");
+      const databaseSaved = targetChat && state.storageReady
+        ? await StorageManager.saveConversation(targetChat, { history })
         : false;
       if (requireDatabase && !databaseSaved) {
-        setStorageStatus("error", "Sin guardar");
+        if (isViewingTarget) setStorageStatus("error", "Sin guardar");
         showToast("La operación se canceló porque no pudo crearse una revisión segura.", "error");
         return false;
       }
       const localSaved = writeLocalFallback();
       if (databaseSaved || localSaved) {
-        setStorageStatus("saved", databaseSaved ? "Guardado" : "Respaldo local");
+        if (isViewingTarget) setStorageStatus("saved", databaseSaved ? "Guardado" : "Respaldo local");
       } else {
-        setStorageStatus("error", "Sin guardar");
+        if (isViewingTarget) setStorageStatus("error", "Sin guardar");
         showToast("No se pudo guardar la conversación. Exporta un respaldo antes de cerrar.", "error");
       }
       return databaseSaved || localSaved;
     }
 
-    function createNewChat({ focus = true } = {}) {
+    function saveComposerDraftForCurrentChat() {
+      if (!state.currentChatId) return;
+      const val = promptInput.value;
+      if (val && val.trim().length) chatDrafts.set(state.currentChatId, val);
+      else chatDrafts.delete(state.currentChatId);
+    }
+
+    function restoreComposerDraft(chatId) {
+      promptInput.value = (chatId && chatDrafts.get(chatId)) || "";
+      autoResizeTextarea();
+      updateSendAvailability();
+    }
+
+    function createNewChat({ focus = true, chatMode = null } = {}) {
+      saveComposerDraftForCurrentChat();
+      userSelectedChatDuringBoot = true;
       const id = makeId("chat");
-      const chatMode = state.defaultChatMode || "study";
-      const initialInternalPrompt = getBasePromptForChatMode(chatMode);
+      const resolvedMode = normalizeChatMode(chatMode || state.defaultChatMode || "study");
+      const initialInternalPrompt = getBasePromptForChatMode(resolvedMode);
       const newChat = {
         id,
-        title: "Nueva conversación",
+        title: resolvedMode === "execution" ? "Nueva sesión agéntica" : "Nueva conversación",
         pinned: false,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         revision: 0,
-        chatMode,
+        chatMode: resolvedMode,
         webMode: state.defaultWebMode,
-        stickerMode: chatMode === "roleplay" ? "roleplay" : state.defaultStickerMode,
+        stickerMode: resolvedMode === "roleplay" ? "roleplay" : state.defaultStickerMode,
         internalSystemPrompt: initialInternalPrompt,
         customSystemPrompt: state.customSystemPrompt || "",
         messages: []
@@ -3613,6 +4045,7 @@ import hljs from "highlight.js";
       state.currentChatId = id;
       state.pendingAttachments = [];
       renderPendingAttachments();
+      restoreComposerDraft(id);
       persist();
       renderChatList();
       renderMessages();
@@ -3621,8 +4054,13 @@ import hljs from "highlight.js";
     }
 
     function selectChat(id) {
+      if (state.currentChatId && state.currentChatId !== id) {
+        saveComposerDraftForCurrentChat();
+      }
+      userSelectedChatDuringBoot = true;
       state.currentChatId = id;
       localStorage.setItem("agy_last_chat_id", id);
+      restoreComposerDraft(id);
       renderChatList();
       renderMessages();
       loadDraftAttachments(id);
@@ -3637,6 +4075,13 @@ import hljs from "highlight.js";
       if (e) e.stopPropagation();
       const chat = state.conversations.find(item => item.id === id);
       if (!chat || !confirm(`¿Mover “${chat.title || "Nueva conversación"}” a la papelera? Podrás restaurarla desde Ajustes.`)) return;
+      const running = activeGenerations.get(id);
+      if (running) {
+        running.discardOnAbort = true;
+        running.abortController?.abort();
+      }
+      executionEngine.terminate(id, "Conversación eliminada");
+      chatDrafts.delete(id);
       const deleted = state.storageReady ? await StorageManager.deleteConversation(id) : false;
       if (state.storageReady && !deleted) return showToast("No se pudo proteger la conversación antes de eliminarla.", "error");
       state.conversations = state.conversations.filter(c => c.id !== id);
@@ -3694,6 +4139,14 @@ import hljs from "highlight.js";
           item.appendChild(pin);
         }
 
+        if (isChatGenerating(c.id)) {
+          const runningDot = document.createElement("span");
+          runningDot.className = "chat-item-running";
+          runningDot.title = "Ejecución en curso en este chat";
+          runningDot.setAttribute("aria-label", "Ejecución en curso");
+          item.appendChild(runningDot);
+        }
+
         const titleSpan = document.createElement("span");
         titleSpan.className = "chat-item-title";
         titleSpan.textContent = c.title || "Nueva conversación";
@@ -3716,9 +4169,11 @@ import hljs from "highlight.js";
         };
 
         const delBtn = document.createElement("button");
+        delBtn.type = "button";
         delBtn.className = "chat-item-del";
         delBtn.innerHTML = "&times;";
         delBtn.title = "Mover a la papelera";
+        delBtn.setAttribute("aria-label", `Mover ${c.title || "conversación"} a la papelera`);
         delBtn.onclick = (e) => deleteChat(c.id, e);
 
         item.append(titleSpan, menuBtn, delBtn);
@@ -3930,17 +4385,32 @@ import hljs from "highlight.js";
       updateSidebarPromptsUI(chat);
       updateMetricsSidebar(chat.messages.filter(m => m.role === "model").pop());
       messagesInner.innerHTML = "";
+      const activeSession = getChatGeneration(chat.id);
+      updateComposerGenerationUI();
 
-      if (chat.messages.length === 0) {
-        messagesInner.innerHTML = `
+      if (chat.messages.length === 0 && !activeSession) {
+        if (btnScrollBottom) btnScrollBottom.hidden = true;
+        const isExecMode = getChatModeForChat(chat) === "execution";
+        messagesInner.innerHTML = isExecMode ? `
+          <div class="empty-state">
+            <h2>Modo Agéntico (Python y Documentos)</h2>
+            <p>Ejecuta Python localmente en tu navegador (/mnt/data) y genera PDF, DOCX, XLSX, PPTX y gráficas descargables. Este modo permanece fijo durante todo el chat.</p>
+            <div class="empty-state-suggestions">
+              <button class="empty-suggestion-chip" type="button" data-prompt="Genera un informe técnico en PDF con tabla comparativa y una gráfica de rendimiento hecha con matplotlib">Informe PDF con gráfica</button>
+              <button class="empty-suggestion-chip" type="button" data-prompt="Crea un documento Word (.docx) profesional con portada, secciones, tabla de presupuesto y conclusiones">Documento Word (.docx)</button>
+              <button class="empty-suggestion-chip" type="button" data-prompt="Crea una hoja de cálculo Excel (.xlsx) con datos de ventas simulados, fórmulas SUM y formato de encabezados">Hoja Excel (.xlsx) con fórmulas</button>
+              <button class="empty-suggestion-chip" type="button" data-prompt="Ejecuta una simulación de Monte Carlo en Python para estimar Pi con 100,000 muestras y grafica la convergencia">Simulación Python + Gráfica</button>
+            </div>
+          </div>
+        ` : `
           <div class="empty-state">
             <h2>¿En qué quieres trabajar?</h2>
             <p>Pregunta, explora una idea o pega algo que quieras analizar.</p>
             <div class="empty-state-suggestions">
-              <button class="empty-suggestion-chip" data-prompt="Explica cómo funciona la relatividad general de Einstein con analogías y fórmulas clave">Relatividad general</button>
-              <button class="empty-suggestion-chip" data-prompt="Analiza la arquitectura de microfrontends vs monolito modular para un sistema con 50 desarrolladores">Arquitectura de software</button>
-              <button class="empty-suggestion-chip" data-prompt="Escribe un script en Python para procesar un archivo JSON masivo con streams sin saturar la RAM">Script Python de alto rendimiento</button>
-              <button class="empty-suggestion-chip" data-prompt="Revisa este fragmento de código en busca de posibles vulnerabilidades de seguridad">Auditoría de seguridad</button>
+              <button class="empty-suggestion-chip" type="button" data-prompt="Explica cómo funciona la relatividad general de Einstein con analogías y fórmulas clave">Relatividad general</button>
+              <button class="empty-suggestion-chip" type="button" data-prompt="Analiza la arquitectura de microfrontends vs monolito modular para un sistema con 50 desarrolladores">Arquitectura de software</button>
+              <button class="empty-suggestion-chip" type="button" data-prompt="Escribe un script en Python para procesar un archivo JSON masivo con streams sin saturar la RAM">Script Python de alto rendimiento</button>
+              <button class="empty-suggestion-chip" type="button" data-prompt="Revisa este fragmento de código en busca de posibles vulnerabilidades de seguridad">Auditoría de seguridad</button>
             </div>
           </div>
         `;
@@ -3957,6 +4427,10 @@ import hljs from "highlight.js";
       }
 
       chat.messages.forEach((msg, idx) => appendMessageElement(msg, idx));
+      if (activeSession?.liveBlock) {
+        messagesInner.appendChild(activeSession.liveBlock);
+        activeSession.syncLiveUI?.();
+      }
       scrollToBottom();
       updateScrollBottomButton();
     }
@@ -4078,7 +4552,7 @@ import hljs from "highlight.js";
           : entry.model === "flux-2-klein-4b" ? "FLUX.2 klein" : "FLUX.1 schnell";
         let verdict = "sin verificar";
         if (entry.verification?.checked) {
-          verdict = entry.verification.coincide ? "✓ verificada" : "⚠ revisada con observaciones";
+          verdict = entry.verification.coincide ? "verificada" : "revisada con observaciones";
         }
         caption.textContent = `${engineLabel} · ${verdict}${Number(entry.costNeurons) ? ` · ~${entry.costNeurons} neurons` : ""}${entry.verification?.problemas ? ` · ${entry.verification.problemas.slice(0, 120)}` : ""}`;
         if (entry.prompt) caption.title = entry.prompt;
@@ -4089,13 +4563,15 @@ import hljs from "highlight.js";
         pinCharacter.type = "button";
         pinCharacter.className = "generated-image-action";
         pinCharacter.title = "Fijar como referencia de personaje";
-        pinCharacter.textContent = "👤";
+        pinCharacter.setAttribute("aria-label", "Fijar como referencia de personaje");
+        pinCharacter.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>`;
         pinCharacter.onclick = () => pinGeneratedImageAsReference(entry.attachmentId, "character");
         const pinScene = document.createElement("button");
         pinScene.type = "button";
         pinScene.className = "generated-image-action";
         pinScene.title = "Fijar como referencia de escenario";
-        pinScene.textContent = "🏞";
+        pinScene.setAttribute("aria-label", "Fijar como referencia de escenario");
+        pinScene.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`;
         pinScene.onclick = () => pinGeneratedImageAsReference(entry.attachmentId, "scene");
         actions.append(pinCharacter, pinScene);
 
@@ -4113,6 +4589,7 @@ import hljs from "highlight.js";
           image.alt = entry.prompt || "Ilustración generada";
           image.draggable = false;
           image.onload = () => URL.revokeObjectURL(url);
+          image.onerror = () => URL.revokeObjectURL(url);
           imageButton.appendChild(image);
         });
       }
@@ -4413,7 +4890,7 @@ import hljs from "highlight.js";
     }
 
     function startEditingUserMessage(chat, userMsg, msgIndex, block, contentEl) {
-      if (state.isGenerating || !chat) return;
+      if (!chat || isChatGenerating(chat.id)) return;
       const originalText = userMsg.content || "";
       contentEl.style.display = "none";
       let editContainer = block.querySelector(".user-edit-container");
@@ -4445,36 +4922,45 @@ import hljs from "highlight.js";
       saveBtn.style.borderColor = "#38384c";
       saveBtn.textContent = "Guardar y enviar";
       saveBtn.onclick = async () => {
+        if (isChatGenerating(chat.id)) return;
         const newText = textarea.value.trim();
         if (!newText || newText === originalText) {
           cancelBtn.click();
           return;
         }
 
-        if (!Array.isArray(userMsg.variants) || userMsg.variants.length === 0) {
-          userMsg.variants = [{
-            content: originalText,
-            timestamp: userMsg.timestamp || new Date().toISOString(),
-            subsequentMessages: chat.messages.slice(msgIndex + 1)
-          }];
-          userMsg.activeVariantIndex = 0;
-        } else {
-          const curIdx = userMsg.activeVariantIndex || 0;
-          userMsg.variants[curIdx].subsequentMessages = chat.messages.slice(msgIndex + 1);
+        pendingSendChats.add(chat.id);
+        updateSendAvailability();
+        try {
+          if (!Array.isArray(userMsg.variants) || userMsg.variants.length === 0) {
+            userMsg.variants = [{
+              content: originalText,
+              timestamp: userMsg.timestamp || new Date().toISOString(),
+              subsequentMessages: chat.messages.slice(msgIndex + 1)
+            }];
+            userMsg.activeVariantIndex = 0;
+          } else {
+            const curIdx = userMsg.activeVariantIndex || 0;
+            userMsg.variants[curIdx].subsequentMessages = chat.messages.slice(msgIndex + 1);
+          }
+
+          userMsg.variants.push({
+            content: newText,
+            timestamp: new Date().toISOString(),
+            subsequentMessages: []
+          });
+          userMsg.activeVariantIndex = userMsg.variants.length - 1;
+          userMsg.content = newText;
+          userMsg.timestamp = new Date().toISOString();
+
+          chat.messages = chat.messages.slice(0, msgIndex + 1);
+          chat.contextMemory = null;
+          if (state.currentChatId === chat.id) renderMessages();
+          await persist({ history: false, chat });
+        } finally {
+          pendingSendChats.delete(chat.id);
+          updateSendAvailability();
         }
-
-        userMsg.variants.push({
-          content: newText,
-          timestamp: new Date().toISOString(),
-          subsequentMessages: []
-        });
-        userMsg.activeVariantIndex = userMsg.variants.length - 1;
-        userMsg.content = newText;
-        userMsg.timestamp = new Date().toISOString();
-
-        chat.messages = chat.messages.slice(0, msgIndex + 1);
-        renderMessages();
-        await persist({ history: false });
         await triggerModelGeneration(chat);
       };
 
@@ -4484,9 +4970,29 @@ import hljs from "highlight.js";
       textarea.focus();
     }
 
+    function snapshotModelVariant(msg, subsequentMessages = []) {
+      return {
+        model: msg.model,
+        timestamp: msg.timestamp,
+        error: msg.error || null,
+        content: msg.content,
+        thought: msg.thought,
+        toolCalls: msg.toolCalls,
+        executionLogs: msg.executionLogs || [],
+        generatedFiles: msg.generatedFiles || [],
+        images: msg.images || [],
+        agentTurns: msg.agentTurns,
+        stickers: msg.stickers,
+        webEvidence: msg.webEvidence,
+        tokenTelemetry: msg.tokenTelemetry,
+        tokens: msg.tokens,
+        subsequentMessages
+      };
+    }
+
     function switchMessageVariant(chat, msg, msgIndex, targetIndex) {
       if (!chat || !msg.variants || targetIndex < 0 || targetIndex >= msg.variants.length) return;
-      if (state.isGenerating) return;
+      if (isChatGenerating(chat.id)) return;
 
       const currentIdx = msg.activeVariantIndex || 0;
 
@@ -4498,26 +5004,24 @@ import hljs from "highlight.js";
         msg.timestamp = targetVariant.timestamp || msg.timestamp;
 
         chat.messages = chat.messages.slice(0, msgIndex + 1).concat(targetVariant.subsequentMessages || []);
-        renderMessages();
-        persist({ history: false });
+        chat.contextMemory = null;
+        if (state.currentChatId === chat.id) renderMessages();
+        persist({ history: false, chat });
       } else if (msg.role === "model") {
-        msg.variants[currentIdx] = {
-          content: msg.content,
-          thought: msg.thought,
-          toolCalls: msg.toolCalls,
-          agentTurns: msg.agentTurns,
-          stickers: msg.stickers,
-          webEvidence: msg.webEvidence,
-          tokenTelemetry: msg.tokenTelemetry,
-          tokens: msg.tokens,
-          subsequentMessages: chat.messages.slice(msgIndex + 1)
-        };
+        msg.variants[currentIdx] = snapshotModelVariant(msg, chat.messages.slice(msgIndex + 1));
 
         msg.activeVariantIndex = targetIndex;
         const targetVariant = msg.variants[targetIndex];
+        if (targetVariant.model) msg.model = targetVariant.model;
+        if (targetVariant.timestamp) msg.timestamp = targetVariant.timestamp;
+        if (targetVariant.error) msg.error = targetVariant.error;
+        else delete msg.error;
         msg.content = targetVariant.content || "";
         msg.thought = targetVariant.thought || "";
         msg.toolCalls = targetVariant.toolCalls || [];
+        msg.executionLogs = targetVariant.executionLogs || [];
+        msg.generatedFiles = targetVariant.generatedFiles || [];
+        msg.images = targetVariant.images || [];
         msg.agentTurns = targetVariant.agentTurns || [];
         msg.stickers = targetVariant.stickers || [];
         msg.webEvidence = targetVariant.webEvidence || null;
@@ -4525,77 +5029,96 @@ import hljs from "highlight.js";
         msg.tokens = targetVariant.tokens || null;
 
         chat.messages = chat.messages.slice(0, msgIndex + 1).concat(targetVariant.subsequentMessages || []);
-        renderMessages();
-        persist({ history: false });
+        chat.contextMemory = null;
+        if (state.currentChatId === chat.id) renderMessages();
+        persist({ history: false, chat });
       }
     }
 
     async function regenerateAssistantTurn(chat, modelMsgIndex) {
-      if (state.isGenerating || !chat) return;
+      if (!chat || isChatGenerating(chat.id)) return;
       const modelMsg = chat.messages[modelMsgIndex];
       if (!modelMsg || modelMsg.role !== "model") return;
 
-      if (!Array.isArray(modelMsg.variants) || modelMsg.variants.length === 0) {
-        modelMsg.variants = [{
-          content: modelMsg.content,
-          thought: modelMsg.thought,
-          toolCalls: modelMsg.toolCalls,
-          agentTurns: modelMsg.agentTurns,
-          stickers: modelMsg.stickers,
-          webEvidence: modelMsg.webEvidence,
-          tokenTelemetry: modelMsg.tokenTelemetry,
-          tokens: modelMsg.tokens,
-          subsequentMessages: chat.messages.slice(modelMsgIndex + 1)
-        }];
-        modelMsg.activeVariantIndex = 0;
-      } else {
-        const curIdx = modelMsg.activeVariantIndex || 0;
-        modelMsg.variants[curIdx] = {
-          content: modelMsg.content,
-          thought: modelMsg.thought,
-          toolCalls: modelMsg.toolCalls,
-          agentTurns: modelMsg.agentTurns,
-          stickers: modelMsg.stickers,
-          webEvidence: modelMsg.webEvidence,
-          tokenTelemetry: modelMsg.tokenTelemetry,
-          tokens: modelMsg.tokens,
-          subsequentMessages: chat.messages.slice(modelMsgIndex + 1)
-        };
-      }
+      const startClearEpoch = chat.clearEpoch || 0;
+      const removedTail = chat.messages.slice(modelMsgIndex);
+      pendingSendChats.add(chat.id);
+      updateSendAvailability();
+      let previousVariants;
+      try {
+        if (!Array.isArray(modelMsg.variants) || modelMsg.variants.length === 0) {
+          modelMsg.variants = [snapshotModelVariant(modelMsg, chat.messages.slice(modelMsgIndex + 1))];
+          modelMsg.activeVariantIndex = 0;
+        } else {
+          const curIdx = modelMsg.activeVariantIndex || 0;
+          modelMsg.variants[curIdx] = snapshotModelVariant(modelMsg, chat.messages.slice(modelMsgIndex + 1));
+        }
 
-      const previousVariants = modelMsg.variants;
-      chat.messages = chat.messages.slice(0, modelMsgIndex);
-      renderMessages();
-      await persist({ history: false });
+        previousVariants = modelMsg.variants;
+        chat.messages = chat.messages.slice(0, modelMsgIndex);
+        chat.contextMemory = null;
+        if (state.currentChatId === chat.id) renderMessages();
+        await persist({ history: false, chat });
+      } finally {
+        pendingSendChats.delete(chat.id);
+        updateSendAvailability();
+      }
 
       await triggerModelGeneration(chat, {
         inheritedVariants: previousVariants
       });
+      const canRestoreTail = !chat.deletedAt &&
+        (chat.clearEpoch || 0) === startClearEpoch &&
+        state.conversations.some(c => c.id === chat.id) &&
+        chat.messages.length === modelMsgIndex &&
+        removedTail.length;
+      if (canRestoreTail) {
+        chat.messages.push(...removedTail);
+        if (state.currentChatId === chat.id) renderMessages();
+        await persist({ history: false, chat });
+      }
     }
 
     async function continueAssistantGeneration(chat, msgIndex) {
-      if (state.isGenerating || !chat) return;
-      const continueMsg = {
-        id: makeId("msg"),
-        role: "user",
-        content: "Continúa exactamente desde donde te quedaste, sin repetir el contenido previo.",
-        timestamp: new Date().toISOString(),
-        webMode: getWebModeForChat(chat),
-        stickerMode: getStickerModeForChat(chat),
-        attachments: []
-      };
-      chat.messages.push(continueMsg);
-      renderMessages();
-      scrollToBottom();
-      await persist({ history: false });
+      if (!chat || isChatGenerating(chat.id)) return;
+      pendingSendChats.add(chat.id);
+      updateSendAvailability();
+      try {
+        const continueMsg = {
+          id: makeId("msg"),
+          role: "user",
+          content: "Continúa exactamente desde donde te quedaste, sin repetir el contenido previo.",
+          timestamp: new Date().toISOString(),
+          webMode: getWebModeForChat(chat),
+          stickerMode: getStickerModeForChat(chat),
+          attachments: []
+        };
+        chat.messages.push(continueMsg);
+        if (state.currentChatId === chat.id) {
+          renderMessages();
+          scrollToBottom();
+        }
+        await persist({ history: false, chat });
+      } finally {
+        pendingSendChats.delete(chat.id);
+        updateSendAvailability();
+      }
       await triggerModelGeneration(chat);
     }
 
     async function retryTurn(chat, msgIndex) {
-      if (state.isGenerating || !chat) return;
-      chat.messages = chat.messages.slice(0, msgIndex);
-      renderMessages();
-      await persist({ history: false });
+      if (!chat || isChatGenerating(chat.id)) return;
+      pendingSendChats.add(chat.id);
+      updateSendAvailability();
+      try {
+        chat.messages = chat.messages.slice(0, msgIndex);
+        chat.contextMemory = null;
+        if (state.currentChatId === chat.id) renderMessages();
+        await persist({ history: false, chat });
+      } finally {
+        pendingSendChats.delete(chat.id);
+        updateSendAvailability();
+      }
       await triggerModelGeneration(chat);
     }
 
@@ -4632,6 +5155,10 @@ import hljs from "highlight.js";
         block.appendChild(createToolTraceElement(msg.toolCalls));
       }
 
+      if (Array.isArray(msg.executionLogs) && msg.executionLogs.length) {
+        block.appendChild(createExecutionTracesElement(msg.executionLogs));
+      }
+
       const content = document.createElement("div");
       content.className = "message-content";
 
@@ -4649,6 +5176,11 @@ import hljs from "highlight.js";
 
       if (msg.role === "model" && Array.isArray(msg.images) && msg.images.length) {
         block.appendChild(createGeneratedImagesTray(msg.images));
+      }
+
+      if (msg.role === "model" && Array.isArray(msg.generatedFiles) && msg.generatedFiles.length) {
+        block.appendChild(createGeneratedChartsTray(msg.generatedFiles));
+        block.appendChild(createGeneratedFilesGrid(msg.generatedFiles));
       }
 
       if (msg.role === "model") {
@@ -4677,6 +5209,7 @@ import hljs from "highlight.js";
               image.alt = item.name || "";
               image.draggable = false;
               image.onload = () => URL.revokeObjectURL(url);
+              image.onerror = () => URL.revokeObjectURL(url);
               imageButton.appendChild(image);
             });
             continue;
@@ -4727,9 +5260,12 @@ import hljs from "highlight.js";
     }
 
     function escapeHtml(text) {
-      const div = document.createElement("div");
-      div.textContent = text;
-      return div.innerHTML;
+      return String(text ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
     }
 
     function scrollToBottom() {
@@ -4741,14 +5277,14 @@ import hljs from "highlight.js";
       return String(dataUrl).slice(String(dataUrl).indexOf(",") + 1);
     }
 
-    async function uploadAttachmentToGemini(record) {
+    async function uploadAttachmentToGemini(record, { signal = null, onStatus = null } = {}) {
       const apiKey = requireApiKey();
       const now = Date.now();
       if (record.remoteFile?.uri && Number(record.remoteFile.expiresAt || 0) > now + 5 * 60 * 1000) {
         return record.remoteFile;
       }
 
-      composerStatus.textContent = `Subiendo ${record.name} de forma segura…`;
+      onStatus?.(`Subiendo ${record.name} de forma segura…`);
       const startResponse = await fetch(`https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(apiKey)}`, {
         method: "POST",
         headers: {
@@ -4759,7 +5295,7 @@ import hljs from "highlight.js";
           "X-Goog-Upload-Header-Content-Type": record.type || "application/octet-stream"
         },
         body: JSON.stringify({ file: { display_name: record.name } }),
-        signal: state.abortController?.signal
+        signal
       });
       if (!startResponse.ok) throw new Error(`No se pudo iniciar la subida de ${record.name}`);
       const uploadUrl = startResponse.headers.get("x-goog-upload-url");
@@ -4773,16 +5309,16 @@ import hljs from "highlight.js";
           "X-Goog-Upload-Command": "upload, finalize"
         },
         body: record.blob,
-        signal: state.abortController?.signal
+        signal
       });
       if (!uploadResponse.ok) throw new Error(`No se pudo completar la subida de ${record.name}`);
       let file = (await uploadResponse.json()).file;
       if (!file?.uri || !file?.name) throw new Error(`Respuesta de subida incompleta para ${record.name}`);
 
       for (let attempt = 0; file.state === "PROCESSING" && attempt < 30; attempt++) {
-        await new Promise(resolve => setTimeout(resolve, 1000));
+        await abortableDelay(1000, signal);
         const statusResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/${file.name}?key=${encodeURIComponent(apiKey)}`, {
-          signal: state.abortController?.signal
+          signal
         });
         if (!statusResponse.ok) throw new Error(`No se pudo verificar ${record.name}`);
         file = await statusResponse.json();
@@ -4811,7 +5347,7 @@ import hljs from "highlight.js";
     // plain text files are read directly; PDFs, audio, video and images are
     // extracted through Gemini (native multimodal input) with the app's key.
     // Results are cached per attachment id for the session.
-    async function extractAttachmentText(record) {
+    async function extractAttachmentText(record, { signal = null } = {}) {
       if (!record?.blob) return null;
       if (attachmentTextCache.has(record.id)) return attachmentTextCache.get(record.id);
       let text = null;
@@ -4839,7 +5375,7 @@ import hljs from "highlight.js";
                 }],
                 generationConfig: { temperature: 0, maxOutputTokens: 8192 }
               }),
-              signal: state.abortController?.signal
+              signal
             });
             if (response.ok) {
               const payload = await response.json();
@@ -4852,11 +5388,13 @@ import hljs from "highlight.js";
           }
         }
       }
-      attachmentTextCache.set(record.id, text);
+      if (text !== null || isTextAttachment(record)) {
+        attachmentTextCache.set(record.id, text);
+      }
       return text;
     }
 
-    async function buildModelReadyMessages(messages, { includeImages = true } = {}) {
+    async function buildModelReadyMessages(messages, { includeImages = true, signal = null } = {}) {
       let budget = ATTACHMENT_TEXT_TOTAL_LIMIT;
       const result = [];
       for (const message of messages) {
@@ -4872,7 +5410,7 @@ import hljs from "highlight.js";
             if ((metadata.type || "").startsWith("image/") && includeImages) {
               enriched.dataUrl = await blobToDataUrl(record.blob);
             } else if (budget > 0) {
-              const text = await extractAttachmentText(record);
+              const text = await extractAttachmentText(record, { signal });
               if (text) {
                 enriched.textContent = text.slice(0, Math.min(ATTACHMENT_TEXT_LIMIT, budget));
                 budget -= enriched.textContent.length;
@@ -4886,7 +5424,7 @@ import hljs from "highlight.js";
       return result;
     }
 
-    async function attachmentToModelPart(metadata, forceRemote = false) {
+    async function attachmentToModelPart(metadata, forceRemote = false, { signal = null, onStatus = null } = {}) {
       const record = await StorageManager.getAttachment(metadata.id);
       if (!record?.blob) {
         return { text: `[El archivo ${metadata.name} ya no está disponible localmente.]` };
@@ -4902,7 +5440,7 @@ import hljs from "highlight.js";
           }
         };
       }
-      const remote = await uploadAttachmentToGemini(record);
+      const remote = await uploadAttachmentToGemini(record, { signal, onStatus });
       return {
         file_data: {
           mime_type: remote.mimeType || record.type,
@@ -4911,7 +5449,7 @@ import hljs from "highlight.js";
       };
     }
 
-    async function buildContentsPayload(chat, { startIndex = 0 } = {}) {
+    async function buildContentsPayload(chat, { startIndex = 0, signal = null, onStatus = null } = {}) {
       const contents = [];
       let inlineBytes = 0;
       for (const message of chat.messages.slice(Math.max(0, Number(startIndex) || 0))) {
@@ -4931,7 +5469,7 @@ import hljs from "highlight.js";
           for (const attachment of message.attachments) {
             const size = Number(attachment.size || 0);
             const forceRemote = size > INLINE_FILE_LIMIT || inlineBytes + size > 14 * 1024 * 1024;
-            parts.push(await attachmentToModelPart(attachment, forceRemote));
+            parts.push(await attachmentToModelPart(attachment, forceRemote, { signal, onStatus }));
             if (!forceRemote && attachment.modelCompatible !== false) inlineBytes += size;
           }
         }
@@ -5010,7 +5548,7 @@ import hljs from "highlight.js";
       });
     }
 
-    async function reserveInputTpm(requestId, modelName, inputTokens, onWait) {
+    async function reserveInputTpm(requestId, modelName, inputTokens, onWait, signal = null) {
       const tokenRuntime = requireTokenTelemetry();
       const tokens = Math.max(0, Math.trunc(Number(inputTokens) || 0));
       const limit = effectiveInputTpmLimit(modelName);
@@ -5020,7 +5558,7 @@ import hljs from "highlight.js";
       }
 
       while (true) {
-        if (state.abortController?.signal.aborted) throw new DOMException("Detenido", "AbortError");
+        if (signal?.aborted) throw new DOMException("Detenido", "AbortError");
         const attemptReservation = () => {
           tokenRateEvents = loadTokenRateEvents();
           const plan = tokenRuntime.planInputTpmReservation(tokenRateEvents, modelName, tokens, limit, Date.now());
@@ -5031,7 +5569,7 @@ import hljs from "highlight.js";
           }
           return plan;
         };
-        const lockName = `reverie-tpm-${String(modelName).replace(/[^a-z0-9_-]/gi, "-")}`;
+        const lockName = "reverie-tpm-rate-events";
         const plan = navigator.locks?.request
           ? await navigator.locks.request(lockName, attemptReservation)
           : attemptReservation();
@@ -5044,21 +5582,29 @@ import hljs from "highlight.js";
         const seconds = Math.max(1, Math.ceil(plan.waitMs / 1000));
         onWait?.({ ...plan, seconds });
         updateMetricsSidebar();
-        await abortableDelay(Math.min(1000, plan.waitMs), state.abortController?.signal);
+        await abortableDelay(Math.min(1000, plan.waitMs), signal);
       }
     }
 
-    function reconcileInputTpm(requestId, modelName, actualInputTokens) {
-      tokenRateEvents = loadTokenRateEvents();
-      const event = tokenRateEvents.find(item => item.id === requestId);
-      if (event) {
-        event.inputTokens = Math.max(0, Math.trunc(Number(actualInputTokens) || event.inputTokens || 0));
-        event.model = modelName;
+    async function reconcileInputTpm(requestId, modelName, actualInputTokens) {
+      const applyUpdate = () => {
+        tokenRateEvents = loadTokenRateEvents();
+        const event = tokenRateEvents.find(item => item.id === requestId);
+        if (event) {
+          event.inputTokens = Math.max(0, Math.trunc(Number(actualInputTokens) || event.inputTokens || 0));
+          event.model = modelName;
+        }
+        persistTokenRateEvents();
+      };
+      const lockName = "reverie-tpm-rate-events";
+      if (navigator.locks?.request) {
+        await navigator.locks.request(lockName, applyUpdate).catch(() => applyUpdate());
+      } else {
+        applyUpdate();
       }
-      persistTokenRateEvents();
     }
 
-    function resolveContextBudget(modelInfo = getModelInfo()) {
+    function resolveContextBudget(modelInfo = getModelInfo(), modelName = state.model) {
       const inputLimit = Math.max(0, Math.trunc(Number(modelInfo?.inputTokenLimit) || 0));
       const configured = Math.trunc(Number(state.contextBudgetTokens) || 0);
       let resolved;
@@ -5070,13 +5616,13 @@ import hljs from "highlight.js";
       }
       // Leave headroom below Gemma's 14K rolling TPM ceiling so one request
       // can never consume or exceed the whole minute by itself.
-      if (requireTokenTelemetry().isGemmaModel(state.model)) {
+      if (requireTokenTelemetry().isGemmaModel(modelName)) {
         resolved = resolved ? Math.min(resolved, 12_000) : 12_000;
       }
       return resolved;
     }
 
-    async function countGeminiRequestTokens(bodyData, modelName = state.model) {
+    async function countGeminiRequestTokens(bodyData, modelName = state.model, signal = null) {
       const apiKey = requireApiKey();
       const requestPayload = {
         model: `models/${String(modelName).replace(/^models\//, "")}`,
@@ -5091,7 +5637,7 @@ import hljs from "highlight.js";
         body: JSON.stringify({
           generateContentRequest: requestPayload
         }),
-        signal: state.abortController?.signal
+        signal
       });
       if (!response.ok) {
         const detail = (await response.text()).slice(0, 1200);
@@ -5100,7 +5646,7 @@ import hljs from "highlight.js";
       return response.json();
     }
 
-    async function generateContextMemorySummary({ chat, previousMemory, startIndex, endIndex, telemetryEnvelope }) {
+    async function generateContextMemorySummary({ chat, previousMemory, startIndex, endIndex, telemetryEnvelope, signal = null, onStatus = null }) {
       const memoryRuntime = requireContextCompaction();
       const tokenRuntime = requireTokenTelemetry();
       const apiKey = requireApiKey();
@@ -5129,12 +5675,12 @@ import hljs from "highlight.js";
         ].map(category => ({ category, threshold: "BLOCK_NONE" }))
       };
 
-      const counted = await countGeminiRequestTokens(summaryBody, memoryModel);
+      const counted = await countGeminiRequestTokens(summaryBody, memoryModel, signal);
       const preflight = tokenRuntime.normalizePreflight(counted);
       const requestId = makeId("compaction");
       await reserveInputTpm(requestId, memoryModel, preflight.inputTokens, ({ seconds, observedTokens, limit }) => {
-        composerStatus.textContent = `Esperando ${seconds} s para respetar ${formatTokenNumber(limit)} TPM · ${formatTokenNumber(observedTokens)} usados`;
-      });
+        onStatus?.(`Esperando ${seconds} s para respetar ${formatTokenNumber(limit)} TPM · ${formatTokenNumber(observedTokens)} usados`);
+      }, signal);
 
       const record = tokenRuntime.createRequestRecord({
         id: requestId,
@@ -5151,7 +5697,7 @@ import hljs from "highlight.js";
       };
       telemetryEnvelope.requests.push(record);
       tokenRuntime.recalculateEnvelope(telemetryEnvelope);
-      updateMetricsSidebar();
+      if (chat?.id === state.currentChatId) updateMetricsSidebar();
 
       const startedAt = performance.now();
       try {
@@ -5159,7 +5705,7 @@ import hljs from "highlight.js";
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(summaryBody),
-          signal: state.abortController?.signal
+          signal
         });
         if (!response.ok) {
           const detail = (await response.text()).slice(0, 2000);
@@ -5201,7 +5747,7 @@ import hljs from "highlight.js";
       }
     }
 
-    async function optimizeInitialRequestContext(chat, bodyData, inputBudget, telemetryEnvelope) {
+    async function optimizeInitialRequestContext(chat, bodyData, inputBudget, telemetryEnvelope, { signal = null, onStatus = null, modelName = state.model } = {}) {
       const tokenRuntime = requireTokenTelemetry();
       const memoryRuntime = requireContextCompaction();
       let memory = memoryRuntime.normalizeContextMemory(chat.contextMemory, chat.messages);
@@ -5211,12 +5757,13 @@ import hljs from "highlight.js";
       let candidateBody = memory
         ? memoryRuntime.applyContextMemory(bodyData, memory, recentContents)
         : bodyData;
-      let candidateCount = await countGeminiRequestTokens(candidateBody);
+      let candidateCount = await countGeminiRequestTokens(candidateBody, modelName, signal);
       let candidate = tokenRuntime.normalizePreflight(candidateCount);
       const initialInputTokens = candidate.inputTokens;
       const triggerBudget = inputBudget ? Math.max(4096, Math.floor(inputBudget * 0.85)) : 0;
       let newlyCompactedMessages = 0;
       let strategy = memory?.strategy || "none";
+      let modelCompactionFailed = false;
 
       for (let attempt = 0; triggerBudget && candidate.inputTokens > triggerBudget && recentContents.length > 2 && attempt < 2; attempt++) {
         let nextCovered = memoryRuntime.chooseCompactionBoundary(
@@ -5231,31 +5778,39 @@ import hljs from "highlight.js";
         );
         if (nextCovered <= coveredMessageCount) break;
 
-        composerStatus.textContent = `Compactando memoria histórica · mensajes ${coveredMessageCount + 1}–${nextCovered}`;
+        onStatus?.(`Compactando memoria histórica · mensajes ${coveredMessageCount + 1}–${nextCovered}`);
         let summary;
         let generation = {};
-        try {
-          const generated = await generateContextMemorySummary({
-            chat,
-            previousMemory: memory,
-            startIndex: coveredMessageCount,
-            endIndex: nextCovered,
-            telemetryEnvelope
-          });
-          summary = generated.summary;
-          strategy = "model-structured";
-          generation = {
-            requestId: generated.record.id,
-            inputTokens: generated.record.usage.inputTokens || generated.record.preflight.inputTokens,
-            outputTokens: generated.record.usage.outputTokens,
-            exact: generated.record.usage.exact
-          };
-        } catch (error) {
-          if (error?.name === "AbortError") throw error;
-          console.warn("[Context] La síntesis del modelo falló; se usa memoria extractiva:", error);
+        if (!modelCompactionFailed) {
+          try {
+            const generated = await generateContextMemorySummary({
+              chat,
+              previousMemory: memory,
+              startIndex: coveredMessageCount,
+              endIndex: nextCovered,
+              telemetryEnvelope,
+              signal,
+              onStatus
+            });
+            summary = generated.summary;
+            strategy = "model-structured";
+            generation = {
+              requestId: generated.record.id,
+              inputTokens: generated.record.usage.inputTokens || generated.record.preflight.inputTokens,
+              outputTokens: generated.record.usage.outputTokens,
+              exact: generated.record.usage.exact
+            };
+          } catch (error) {
+            if (error?.name === "AbortError") throw error;
+            modelCompactionFailed = true;
+            console.warn("[Context] La síntesis del modelo falló; se usa memoria extractiva:", error);
+            summary = memoryRuntime.buildExtractiveFallback(memory, chat.messages, coveredMessageCount, nextCovered);
+            strategy = "extractive-fallback";
+            generation = { error: displayError(error) };
+          }
+        } else {
           summary = memoryRuntime.buildExtractiveFallback(memory, chat.messages, coveredMessageCount, nextCovered);
           strategy = "extractive-fallback";
-          generation = { error: displayError(error) };
         }
 
         const previousCovered = coveredMessageCount;
@@ -5274,12 +5829,12 @@ import hljs from "highlight.js";
         newlyCompactedMessages += nextCovered - previousCovered;
         recentContents = bodyData.contents.slice(Math.max(0, coveredMessageCount - initialBaseOffset));
         candidateBody = memoryRuntime.applyContextMemory(bodyData, memory, recentContents);
-        candidateCount = await countGeminiRequestTokens(candidateBody);
+        candidateCount = await countGeminiRequestTokens(candidateBody, modelName, signal);
         candidate = tokenRuntime.normalizePreflight(candidateCount);
 
         // The complete source messages remain untouched. Persisting the capsule
         // as chat metadata makes compaction reusable and recoverable in backups.
-        await persist({ history: true });
+        await persist({ history: true, chat });
       }
 
       if (inputBudget && candidate.inputTokens > inputBudget && recentContents.length > 2) {
@@ -5302,10 +5857,10 @@ import hljs from "highlight.js";
           coveredMessageCount = nextCovered;
           recentContents = bodyData.contents.slice(Math.max(0, coveredMessageCount - initialBaseOffset));
           candidateBody = memoryRuntime.applyContextMemory(bodyData, memory, recentContents);
-          candidateCount = await countGeminiRequestTokens(candidateBody);
+          candidateCount = await countGeminiRequestTokens(candidateBody, modelName, signal);
           candidate = tokenRuntime.normalizePreflight(candidateCount);
           strategy = memory.strategy;
-          await persist({ history: true });
+          await persist({ history: true, chat });
         }
       }
 
@@ -5350,9 +5905,96 @@ import hljs from "highlight.js";
       };
     }
 
-    async function executeModelTool(chat, assistantMsg, call) {
+    async function executeModelTool(chat, assistantMsg, call, uiHooks = {}, { signal = null, modelName = state.model } = {}) {
       if (call.name === "send_sticker") return executeStickerTool(chat, assistantMsg, call);
-      if (call.name === "generate_image") return executeImageTool(chat, assistantMsg, call);
+      if (call.name === "generate_image") return executeImageTool(chat, assistantMsg, call, { signal, modelName });
+      if (call.name === "execute_python") {
+        if (getChatModeForChat(chat) !== "execution") {
+          throw new Error("La ejecución de Python solo está disponible en el Modo Agéntico.");
+        }
+        if (!Array.isArray(assistantMsg.executionLogs)) assistantMsg.executionLogs = [];
+        if (!Array.isArray(assistantMsg.generatedFiles)) assistantMsg.generatedFiles = [];
+        const logEntry = {
+          id: makeId("exec"),
+          title: `Python · Paso ${assistantMsg.executionLogs.length + 1}`,
+          code: String(call.args?.code || ""),
+          stdout: "",
+          stderr: "",
+          status: "running",
+          durationMs: 0
+        };
+        assistantMsg.executionLogs.push(logEntry);
+        uiHooks.onExecutionUpdate?.();
+
+        let lastStreamPaint = 0;
+        try {
+          const result = await executionEngine.executePython({
+            chat,
+            messageId: assistantMsg.id,
+            code: logEntry.code,
+            timeoutSec: call.args?.timeout_sec,
+            packages: call.args?.packages,
+            signal,
+            onStream: (stream, text) => {
+              if (stream === "stdout") logEntry.stdout += text;
+              else logEntry.stderr += text;
+              const now = performance.now();
+              if (now - lastStreamPaint > 120) {
+                lastStreamPaint = now;
+                uiHooks.onExecutionUpdate?.();
+              }
+            }
+          });
+          logEntry.stdout = result.stdout;
+          logEntry.stderr = result.stderr;
+          logEntry.durationMs = result.duration_ms;
+          logEntry.status = result.ok ? "done" : "error";
+          for (const created of (result.files_created || [])) {
+            const idx = assistantMsg.generatedFiles.findIndex(f => (f.path && created.path) ? f.path === created.path : f.name === created.name);
+            if (idx >= 0) assistantMsg.generatedFiles[idx] = created;
+            else assistantMsg.generatedFiles.push(created);
+          }
+          uiHooks.onExecutionUpdate?.();
+          uiHooks.onFilesUpdate?.();
+          return result;
+        } catch (err) {
+          logEntry.status = "error";
+          logEntry.stderr += `${err?.message || err}\n`;
+          uiHooks.onExecutionUpdate?.();
+          throw err;
+        }
+      }
+      if (call.name === "sandbox_files") {
+        if (getChatModeForChat(chat) !== "execution") {
+          throw new Error("El acceso a /mnt/data solo está disponible en el Modo Agéntico.");
+        }
+        const res = await executionEngine.manageFiles({
+          chat,
+          action: call.args?.action,
+          path: call.args?.path,
+          content: call.args?.content,
+          signal
+        });
+        if (res?.savedFile) {
+          const idx = assistantMsg.generatedFiles.findIndex(f => (f.path && res.savedFile.path) ? f.path === res.savedFile.path : f.name === res.savedFile.name);
+          if (idx >= 0) assistantMsg.generatedFiles[idx] = res.savedFile;
+          else assistantMsg.generatedFiles.push(res.savedFile);
+          uiHooks.onFilesUpdate?.();
+        }
+        return res;
+      }
+      if (call.name === "inspect_generated_document") {
+        if (getChatModeForChat(chat) !== "execution") {
+          throw new Error("La inspección de documentos del sandbox solo está disponible en el Modo Agéntico.");
+        }
+        return executionEngine.inspectDocument({
+          chat,
+          path: call.args?.path,
+          pages: call.args?.pages,
+          renderImages: supportsImageAttachments(modelName),
+          signal
+        });
+      }
       throw new Error(`Herramienta desconocida: ${call.name}`);
     }
 
@@ -5378,11 +6020,11 @@ import hljs from "highlight.js";
       });
     }
 
-    async function verifyGeneratedIllustration({ base64, mime, sceneDescription, references = [], referenceBlobs = [] }) {
+    async function verifyGeneratedIllustration({ base64, mime, sceneDescription, references = [], referenceBlobs = [], signal = null, modelName = state.model }) {
       try {
         const instruction = buildImageVerificationPrompt({ sceneDescription, references });
         let text = "";
-        if (getModelProvider(state.model) === "opencode") {
+        if (getModelProvider(modelName) === "opencode") {
           const apiKey = requireOpenCodeApiKey();
           const parts = [
             { type: "text", text: instruction },
@@ -5396,12 +6038,12 @@ import hljs from "highlight.js";
           await streamOpenCodeChatTurn({
             apiKey,
             baseUrl: state.opencodeBaseUrl || OPENCODE_BASE_URL,
-            model: state.model,
+            model: modelName,
             messages: [{ role: "user", content: parts }],
             temperature: 0.1,
             maxTokens: 400,
             responseFormat: { type: "json_object" },
-            signal: state.abortController?.signal,
+            signal,
             onContent: (chunk) => { collected += chunk; }
           });
           text = collected;
@@ -5410,14 +6052,14 @@ import hljs from "highlight.js";
           for (const refBlob of referenceBlobs.slice(0, 4)) {
             parts.push({ inline_data: { mime_type: refBlob.type || "image/jpeg", data: await blobToBase64(refBlob) } });
           }
-          const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.model)}:generateContent?key=${encodeURIComponent(requireApiKey())}`, {
+          const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(requireApiKey())}`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               contents: [{ role: "user", parts }],
               generationConfig: { temperature: 0.1, maxOutputTokens: 400, responseMimeType: "application/json" }
             }),
-            signal: state.abortController?.signal
+            signal
           });
           if (!response.ok) throw new Error(`verificacion_http_${response.status}`);
           const payload = await response.json();
@@ -5434,7 +6076,7 @@ import hljs from "highlight.js";
       }
     }
 
-    async function executeImageTool(chat, assistantMsg, call) {
+    async function executeImageTool(chat, assistantMsg, call, { signal = null, modelName = state.model } = {}) {
       const mode = getImageModeForChat(chat);
       const policy = IMAGE_TOOL_MODES[mode];
       if (!policy?.limit) throw new Error("Las ilustraciones están desactivadas en esta conversación");
@@ -5499,7 +6141,7 @@ import hljs from "highlight.js";
             model: modelKey,
             prompt: promptText,
             referenceImages,
-            signal: state.abortController?.signal
+            signal
           });
         }
         return executeCloudflareImage({
@@ -5511,11 +6153,11 @@ import hljs from "highlight.js";
           width: 1024,
           height: 768,
           referenceBlobs,
-          signal: state.abortController?.signal
+          signal
         });
       };
 
-      if (state.abortController?.signal.aborted) throw new DOMException("Detenido", "AbortError");
+      if (signal?.aborted) throw new DOMException("Detenido", "AbortError");
       let generation = await runImageGeneration(finalPrompt);
       let generationAttempts = 1;
 
@@ -5523,13 +6165,15 @@ import hljs from "highlight.js";
       // illustration against the references before delivery. On mismatch,
       // one corrective regeneration guided by the review is attempted.
       let verification = null;
-      if (supportsImageAttachments(state.model)) {
+      if (supportsImageAttachments(modelName)) {
         verification = await verifyGeneratedIllustration({
           base64: generation.base64,
           mime: generation.mime,
           sceneDescription,
           references,
-          referenceBlobs
+          referenceBlobs,
+          signal,
+          modelName
         });
         if (verification.checked && !verification.coincide && verification.problemas) {
           try {
@@ -5542,7 +6186,9 @@ import hljs from "highlight.js";
               mime: corrected.mime,
               sceneDescription,
               references,
-              referenceBlobs
+              referenceBlobs,
+              signal,
+              modelName
             });
             if (recheck.checked) verification = recheck;
           } catch (error) {
@@ -5592,20 +6238,62 @@ import hljs from "highlight.js";
       };
     }
 
-    async function streamGeminiTurn(url, bodyData, { onPart, onUsage } = {}) {
+    function readStreamChunkWithTimeout(reader, timeoutMs, signal) {
+      if (!timeoutMs || timeoutMs <= 0) return reader.read();
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+          clearTimeout(timer);
+          if (signal) signal.removeEventListener("abort", onAbort);
+        };
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new DOMException("Detenido", "AbortError"));
+        };
+        if (signal?.aborted) return onAbort();
+        if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reader.cancel().catch(() => {});
+          reject(new Error(`La conexión con el modelo se detuvo sin recibir datos durante ${Math.round(timeoutMs / 1000)} s.`));
+        }, timeoutMs);
+
+        reader.read().then(
+          (res) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(res);
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err);
+          }
+        );
+      });
+    }
+
+    async function streamGeminiTurn(url, bodyData, { onPart, onUsage, signal = null, modelName = state.model, idleTimeoutMs = 120000 } = {}) {
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(bodyData),
-        signal: state.abortController.signal
+        signal
       });
       if (!response.ok) {
         const errText = (await response.text()).slice(0, 4000);
         if (response.status === 429) {
           const retryAfter = response.headers.get("retry-after");
           const waitHint = retryAfter ? ` Espera ${retryAfter} s antes de reintentar.` : " Espera unos segundos antes de reintentar.";
-          const observed = observedInputTpm(state.model).toLocaleString("es-ES");
-          const limit = effectiveInputTpmLimit(state.model);
+          const observed = observedInputTpm(modelName).toLocaleString("es-ES");
+          const limit = effectiveInputTpmLimit(modelName);
           throw new Error(`Límite de tokens por minuto alcanzado (429). Esta app observa ${observed}${limit ? ` / ${formatTokenNumber(limit)}` : ""} tokens de entrada en los últimos 60 s.${waitHint}`);
         }
         throw new Error(`Error API (${response.status}): ${errText}`);
@@ -5624,26 +6312,31 @@ import hljs from "highlight.js";
         if (!trimmed.startsWith("data:")) return;
         const jsonStr = trimmed.slice(5).trim();
         if (!jsonStr || jsonStr === "[DONE]") return;
+        let chunk;
         try {
-          const chunk = JSON.parse(jsonStr);
-          const candidate = chunk.candidates?.[0];
-          if (candidate?.finishReason) finishReason = candidate.finishReason;
-          const chunkGrounding = candidate?.groundingMetadata || candidate?.grounding_metadata;
-          const chunkUrlContext = candidate?.urlContextMetadata || candidate?.url_context_metadata;
-          if (chunkGrounding) groundingMetadata = JSON.parse(JSON.stringify(chunkGrounding));
-          if (chunkUrlContext) urlContextMetadata = JSON.parse(JSON.stringify(chunkUrlContext));
-          if (chunk.promptFeedback?.blockReason) blockReason = chunk.promptFeedback.blockReason;
-          for (const part of (candidate?.content?.parts || [])) {
-            const cloned = JSON.parse(JSON.stringify(part));
-            parts.push(cloned);
-            onPart?.(cloned);
-          }
-          if (chunk.usageMetadata) {
-            latestUsage = chunk.usageMetadata;
-            onUsage?.(latestUsage);
-          }
+          chunk = JSON.parse(jsonStr);
         } catch (error) {
           console.warn("[Gemini] Fragmento SSE inválido:", error);
+          return;
+        }
+        if (chunk.error) {
+          throw new Error(`Error API (${chunk.error.code || "SSE"}): ${chunk.error.message || JSON.stringify(chunk.error)}`);
+        }
+        const candidate = chunk.candidates?.[0];
+        if (candidate?.finishReason) finishReason = candidate.finishReason;
+        const chunkGrounding = candidate?.groundingMetadata || candidate?.grounding_metadata;
+        const chunkUrlContext = candidate?.urlContextMetadata || candidate?.url_context_metadata;
+        if (chunkGrounding) groundingMetadata = JSON.parse(JSON.stringify(chunkGrounding));
+        if (chunkUrlContext) urlContextMetadata = JSON.parse(JSON.stringify(chunkUrlContext));
+        if (chunk.promptFeedback?.blockReason) blockReason = chunk.promptFeedback.blockReason;
+        for (const part of (candidate?.content?.parts || [])) {
+          const cloned = JSON.parse(JSON.stringify(part));
+          parts.push(cloned);
+          onPart?.(cloned);
+        }
+        if (chunk.usageMetadata) {
+          latestUsage = chunk.usageMetadata;
+          onUsage?.(latestUsage);
         }
       };
 
@@ -5651,7 +6344,7 @@ import hljs from "highlight.js";
       const decoder = new TextDecoder();
       let buffer = "";
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = await readStreamChunkWithTimeout(reader, idleTimeoutMs, signal);
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
@@ -5664,10 +6357,49 @@ import hljs from "highlight.js";
       return { parts, finishReason, blockReason, usage: latestUsage, groundingMetadata, urlContextMetadata };
     }
 
+    function isTransientStreamError(error) {
+      if (!error || error.name === "AbortError") return false;
+      const msg = String(error.message || "");
+      if (/(?:400|401|403|404|422|429)/.test(msg)) return false;
+      return /(?:500|502|503|504|Failed to fetch|NetworkError|network|ECONNRESET|ETIMEDOUT|sin recibir datos)/i.test(msg);
+    }
+
+    async function runWithTransientRetry(fn, { signal = null, hasReceivedOutput = () => false, onRetry = null } = {}) {
+      try {
+        return await fn();
+      } catch (err) {
+        if (hasReceivedOutput() || !isTransientStreamError(err) || signal?.aborted) {
+          throw err;
+        }
+        onRetry?.(err);
+        await abortableDelay(1200, signal);
+        return await fn();
+      }
+    }
+
+    function extractPythonFence(text = "") {
+      const match = String(text || "").match(/```(?:python|py|reverie-python)\s*\n([\s\S]*?)```/i);
+      return match ? match[1].trim() : "";
+    }
+
+    function shouldNudgeExecutionTurn({ userQuery = "", roundText = "", assistantMsg } = {}) {
+      if (!assistantMsg || assistantMsg.toolCalls.length > 0) return false;
+      if (extractPythonFence(roundText)) return true;
+      const combined = `${userQuery}\n${roundText}`.toLowerCase();
+      const userAskedAction = /\b(pdf|docx|word|xlsx|excel|pptx|powerpoint|csv|python|código|codigo|script|gr[aá]fica|chart|plot|diagrama|calcula|simula|ejecuta|archivo|documento|crea|genera|analiza|tabla|reporte|informe)\b/i.test(userQuery);
+      const looksLikePreamble = /\b(voy a|a continuación|en seguida|un momento|dame un|proceder[eé]|crear[eé]|generar[eé]|escribir[eé]|ejecutar[eé]|primero voy|let me|i will|i'll)\b/i.test(roundText);
+      if (looksLikePreamble && userAskedAction) return true;
+      if (userAskedAction && roundText.trim().length > 0 && roundText.trim().length < 700 && /\/mnt\/data|\.pdf|\.docx|\.xlsx|\.pptx|fpdf|reportlab|matplotlib|openpyxl|python-docx/i.test(combined)) {
+        return true;
+      }
+      return false;
+    }
+
     // Stream generation
     async function sendMessage() {
       const text = promptInput.value.trim();
-      if ((!text && state.pendingAttachments.length === 0) || state.isGenerating) return;
+      const chat = getCurrentChat();
+      if ((!text && state.pendingAttachments.length === 0) || !chat || isChatGenerating(chat.id)) return;
 
       const provider = getModelProvider(state.model);
       if (provider === "opencode") {
@@ -5681,9 +6413,6 @@ import hljs from "highlight.js";
           return;
         }
       }
-
-      const chat = getCurrentChat();
-      if (!chat) return;
       const webMode = getWebModeForChat(chat);
       const stickerMode = getStickerModeForChat(chat);
       if (webMode !== "off") {
@@ -5719,73 +6448,103 @@ import hljs from "highlight.js";
         return;
       }
       const pendingImageAttachments = state.pendingAttachments.filter(item => (item?.type || "").startsWith("image/"));
-      if (pendingImageAttachments.length && !supportsImageAttachments()) {
+      if (pendingImageAttachments.length && !supportsImageAttachments() && getChatModeForChat(chat) !== "execution") {
         showToast(`${state.model} no admite imágenes adjuntas. Quita la imagen, cambia a un modelo con visión o usa la herramienta de ilustraciones.`, "error");
         return;
       }
 
+      const messageSnapshotAttachments = [...state.pendingAttachments];
       if (chat.messages.length === 0) {
-        const titleSource = text || state.pendingAttachments.map(item => item.name).join(", ");
+        const titleSource = text || messageSnapshotAttachments.map(item => item.name).join(", ");
         chat.title = titleSource.slice(0, 32) + (titleSource.length > 32 ? "..." : "");
-        conversationTitle.textContent = chat.title;
+        if (state.currentChatId === chat.id) conversationTitle.textContent = chat.title;
         renderChatList();
       }
 
-      const messageId = makeId("msg");
-      const attachmentIds = state.pendingAttachments.map(item => item.id);
-      const messageAttachments = state.pendingAttachments.map(item => {
-        const { blob, ...metadata } = item;
-        return metadata;
-      });
-      if (attachmentIds.length && !await StorageManager.linkAttachments(attachmentIds, messageId)) {
-        return showToast("No se pudieron vincular los adjuntos de forma segura.", "error");
+      pendingSendChats.add(chat.id);
+      updateSendAvailability();
+      let prepared = false;
+      try {
+        const messageId = makeId("msg");
+        const attachmentIds = messageSnapshotAttachments.map(item => item.id);
+        const messageAttachments = messageSnapshotAttachments.map(item => {
+          const { blob, ...metadata } = item;
+          return metadata;
+        });
+        if (attachmentIds.length && !await StorageManager.linkAttachments(attachmentIds, messageId)) {
+          return showToast("No se pudieron vincular los adjuntos de forma segura.", "error");
+        }
+        const userMsg = {
+          id: messageId,
+          role: "user",
+          content: text || "Analiza los archivos adjuntos.",
+          timestamp: new Date().toISOString(),
+          webMode,
+          stickerMode,
+          attachments: messageAttachments
+        };
+        chat.messages.push(userMsg);
+        chat.updatedAt = new Date().toISOString();
+        chatDrafts.delete(chat.id);
+        if (state.currentChatId === chat.id) {
+          state.pendingAttachments = [];
+          renderPendingAttachments();
+          composerStatus.textContent = "";
+          promptInput.value = "";
+          autoResizeTextarea();
+          const emptyState = messagesInner.querySelector(".empty-state");
+          if (emptyState) emptyState.remove();
+          appendMessageElement(userMsg, chat.messages.length - 1);
+          scrollToBottom();
+        }
+        await persist({ history: false, chat });
+        prepared = true;
+      } finally {
+        pendingSendChats.delete(chat.id);
+        updateSendAvailability();
       }
-      const userMsg = {
-        id: messageId,
-        role: "user",
-        content: text || "Analiza los archivos adjuntos.",
-        timestamp: new Date().toISOString(),
-        webMode,
-        stickerMode,
-        attachments: messageAttachments
-      };
-      chat.messages.push(userMsg);
-      state.pendingAttachments = [];
-      renderPendingAttachments();
-      composerStatus.textContent = "";
-      promptInput.value = "";
-      autoResizeTextarea();
 
-      const emptyState = messagesInner.querySelector(".empty-state");
-      if (emptyState) emptyState.remove();
-
-      appendMessageElement(userMsg, chat.messages.length - 1);
-      scrollToBottom();
-      await persist({ history: false });
-
-      await triggerModelGeneration(chat);
+      if (prepared) await triggerModelGeneration(chat);
     }
 
     async function triggerModelGeneration(chat, options = {}) {
-      if (state.isGenerating || !chat) return;
+      if (!chat || activeGenerations.has(chat.id)) return;
       const webMode = getWebModeForChat(chat);
       const stickerMode = getStickerModeForChat(chat);
+      const turnModel = state.model;
+      const turnTemperature = state.temperature;
+      const turnTopP = state.topP;
+      const turnTopK = state.topK;
+      const turnMaxOutputTokens = state.maxOutputTokens;
+      const turnPresencePenalty = state.presencePenalty;
+      const turnFrequencyPenalty = state.frequencyPenalty;
+      const turnSeed = state.seed;
+      const turnStopSequences = Array.isArray(state.stopSequences) ? [...state.stopSequences] : state.stopSequences;
+      const turnResponseMimeType = state.responseMimeType;
+      const turnResponseSchema = state.responseSchema;
+      const turnSafetyLevel = state.safetyLevel || "BLOCK_NONE";
+      const turnThinkingLevel = state.thinkingLevel;
+      const turnThinkingBudget = state.thinkingBudget;
+      const turnIncludeThoughts = state.includeThoughts;
       const lastUserMsg = [...chat.messages].reverse().find(m => m.role === "user");
       const queryText = options.promptText || lastUserMsg?.content || "";
 
-      setGeneratingState(true);
-      state.abortController = new AbortController();
+      const chatAbortController = new AbortController();
+      const turnSignal = chatAbortController.signal;
 
       const assistantMsg = {
         id: makeId("msg"),
         role: "model",
-        model: state.model,
+        model: turnModel,
         webMode,
         stickerMode,
         thought: "",
         content: "",
         tokens: null,
         toolCalls: [],
+        executionLogs: [],
+        generatedFiles: [],
+        images: [],
         agentTurns: [],
         webEvidence: null,
         stickers: [],
@@ -5804,7 +6563,7 @@ import hljs from "highlight.js";
       
       const author = document.createElement("div");
       author.className = "message-author";
-      author.textContent = state.model.toUpperCase();
+      author.textContent = turnModel.toUpperCase();
       liveBlock.appendChild(author);
 
       // Single unified thought/thinking container
@@ -5815,6 +6574,9 @@ import hljs from "highlight.js";
 
       const toolTraceEl = createToolTraceElement();
       liveBlock.appendChild(toolTraceEl);
+
+      const liveExecutionTracesEl = createExecutionTracesElement();
+      liveBlock.appendChild(liveExecutionTracesEl);
 
       // Clean message content without fake "Pensando..." placeholder
       const contentEl = document.createElement("div");
@@ -5829,8 +6591,28 @@ import hljs from "highlight.js";
       liveImagesTray.className = "message-images-tray";
       liveBlock.appendChild(liveImagesTray);
 
-      messagesInner.appendChild(liveBlock);
-      scrollToBottom();
+      const liveChartsTray = createGeneratedChartsTray();
+      liveBlock.appendChild(liveChartsTray);
+
+      const liveFilesGrid = createGeneratedFilesGrid();
+      liveBlock.appendChild(liveFilesGrid);
+
+      const isViewedChat = () => state.currentChatId === chat.id;
+      const syncViewedMetrics = () => {
+        if (isViewedChat()) updateMetricsSidebar(assistantMsg);
+      };
+
+      const executionUiHooks = {
+        onExecutionUpdate: () => {
+          renderExecutionLogs(liveExecutionTracesEl, assistantMsg.executionLogs);
+          if (isViewedChat() && followStream) scrollToBottom();
+        },
+        onFilesUpdate: () => {
+          renderGeneratedCharts(liveChartsTray, assistantMsg.generatedFiles);
+          renderGeneratedFiles(liveFilesGrid, assistantMsg.generatedFiles);
+          if (isViewedChat() && followStream) scrollToBottom();
+        }
+      };
 
       // Batch streamed DOM work to one paint per frame. Rebuilding Markdown and
       // forcing scroll for every network chunk caused visible mobile stutter.
@@ -5844,13 +6626,14 @@ import hljs from "highlight.js";
       );
 
       const handleStreamScroll = () => {
-        followStream = isNearConversationEnd();
+        if (isViewedChat()) followStream = isNearConversationEnd();
       };
 
-      const renderStreamFrame = () => {
+      const renderStreamFrame = (force = false) => {
         streamRenderFrame = 0;
+        if (!force && !isViewedChat()) return;
 
-        if (thoughtDirty) {
+        if (thoughtDirty || force) {
           const thoughtText = thoughtContainer.querySelector(".thought-text");
           const thoughtLabel = thoughtContainer.querySelector(".thought-label");
           if (assistantMsg.thought) {
@@ -5864,73 +6647,146 @@ import hljs from "highlight.js";
           thoughtDirty = false;
         }
 
-        if (contentDirty) {
+        if (contentDirty || force) {
           contentEl.innerHTML = formatMessageContent(assistantMsg.content);
           contentDirty = false;
         }
 
-        if (followStream) scrollToBottom();
+        if (isViewedChat() && followStream) scrollToBottom();
       };
 
       const scheduleStreamRender = () => {
-        if (streamRenderFrame) return;
-        streamRenderFrame = requestAnimationFrame(renderStreamFrame);
+        if (!isViewedChat() || streamRenderFrame) return;
+        streamRenderFrame = requestAnimationFrame(() => renderStreamFrame(false));
       };
+
+      const syncLiveUI = () => {
+        renderStreamFrame(true);
+        renderToolTrace(toolTraceEl, assistantMsg.toolCalls);
+        renderExecutionLogs(liveExecutionTracesEl, assistantMsg.executionLogs);
+        renderMessageStickers(liveStickerTray, assistantMsg.stickers);
+        renderGeneratedImages(liveImagesTray, assistantMsg.images);
+        renderGeneratedCharts(liveChartsTray, assistantMsg.generatedFiles);
+        renderGeneratedFiles(liveFilesGrid, assistantMsg.generatedFiles);
+      };
+
+      let variantCommitted = false;
+      const pushVariantEntry = () => {
+        if (variantCommitted || !Array.isArray(assistantMsg.variants)) return;
+        variantCommitted = true;
+        assistantMsg.variants.push({
+          model: assistantMsg.model,
+          timestamp: assistantMsg.timestamp,
+          error: assistantMsg.error || null,
+          content: assistantMsg.content,
+          thought: assistantMsg.thought,
+          toolCalls: assistantMsg.toolCalls,
+          executionLogs: assistantMsg.executionLogs,
+          generatedFiles: assistantMsg.generatedFiles,
+          images: assistantMsg.images,
+          agentTurns: assistantMsg.agentTurns,
+          stickers: assistantMsg.stickers,
+          webEvidence: assistantMsg.webEvidence,
+          tokenTelemetry: assistantMsg.tokenTelemetry,
+          tokens: assistantMsg.tokens,
+          subsequentMessages: []
+        });
+        assistantMsg.activeVariantIndex = assistantMsg.variants.length - 1;
+      };
+
+      const generationSession = {
+        chatId: chat.id,
+        abortController: chatAbortController,
+        liveBlock,
+        statusText: "",
+        model: turnModel,
+        assistantMsg,
+        renderStreamFrame,
+        syncLiveUI,
+        discardOnAbort: false
+      };
+      activeGenerations.set(chat.id, generationSession);
+      renderChatList();
+      if (isViewedChat()) {
+        const emptyState = messagesInner.querySelector(".empty-state");
+        if (emptyState) emptyState.remove();
+        messagesInner.appendChild(liveBlock);
+        scrollToBottom();
+      }
+      updateComposerGenerationUI();
 
       messagesContainer.addEventListener("scroll", handleStreamScroll, { passive: true });
 
       try {
-        composerStatus.textContent = lastUserMsg?.attachments?.length ? "Preparando adjuntos para el modelo…" : "";
+        setChatStatus(chat.id, lastUserMsg?.attachments?.length ? "Preparando adjuntos para el modelo…" : "");
         const memoryRuntime = requireContextCompaction();
         const storedContextMemory = memoryRuntime.normalizeContextMemory(chat.contextMemory, chat.messages);
         const payloadStartIndex = Number(storedContextMemory?.coveredMessageCount || 0);
-        let workingContents = await buildContentsPayload(chat, { startIndex: payloadStartIndex });
+        let workingContents = await buildContentsPayload(chat, {
+          startIndex: payloadStartIndex,
+          signal: turnSignal,
+          onStatus: (txt) => setChatStatus(chat.id, txt)
+        });
         const runtime = requireAgentRuntime();
         const tokenRuntime = requireTokenTelemetry();
-        const stickerToolDeclaration = supportsStickerTools()
+        const stickerToolDeclaration = supportsStickerTools(turnModel)
           ? buildStickerToolDeclaration(getActiveStickers(), stickerMode)
           : null;
-        const imageNativeCalling = supportsNativeFunctionCalling(state.model);
+        const executionModeActive = getChatModeForChat(chat) === "execution";
+        const imageNativeCalling = supportsNativeFunctionCalling(turnModel);
+        const executionToolDeclarations = (executionModeActive && imageNativeCalling)
+          ? getExecutionToolDeclarations()
+          : [];
         const imageToolDeclaration = (getImageModeForChat(chat) !== "off" && imageEngineReady(chat) && imageNativeCalling)
           ? buildImageToolDeclaration(getImageModeForChat(chat), getImageReferencesForChat(chat))
           : null;
         const customToolDeclarations = [
+          ...executionToolDeclarations,
           ...(stickerToolDeclaration ? [stickerToolDeclaration] : []),
           ...(imageToolDeclaration ? [imageToolDeclaration] : [])
         ];
-        const webTools = buildGeminiWebTools(webMode);
-        const toolDeclarations = webTools.length && !supportsWebAndFunctionTools(state.model)
+        let webTools = buildGeminiWebTools(webMode);
+        const webDroppedForExecution = executionModeActive && webTools.length > 0 && !supportsWebAndFunctionTools(turnModel);
+        if (webDroppedForExecution) {
+          // Agentic mode relies on execute_python; don't let an active web toggle strip tools
+          webTools = [];
+        }
+        const toolDeclarations = webTools.length && !supportsWebAndFunctionTools(turnModel)
           ? []
           : customToolDeclarations;
         const requestTools = [
           ...webTools,
           ...(toolDeclarations.length ? [{ functionDeclarations: toolDeclarations }] : [])
         ];
-        if (webTools.length && customToolDeclarations.length && !toolDeclarations.length) {
-          composerStatus.textContent = "Web activa; stickers e ilustraciones se pausan en este modelo. Gemini 3 permite combinarlas.";
+        if (executionModeActive && !imageNativeCalling) {
+          setChatStatus(chat.id, `${turnModel} no admite herramientas nativas; se usará ejecución por bloques Python si genera código.`);
+        } else if (webDroppedForExecution) {
+          setChatStatus(chat.id, "Modo Agéntico activo: herramientas locales prioritarias (búsqueda web omitida en este modelo).");
+        } else if (webTools.length && customToolDeclarations.length && !toolDeclarations.length) {
+          setChatStatus(chat.id, "Web activa; stickers e ilustraciones se pausan en este modelo. Gemini 3 permite combinarlas.");
         } else {
-          composerStatus.textContent = "";
+          setChatStatus(chat.id, "");
         }
 
         const thinkingConfig = buildThinkingConfig({
-          model: state.model,
-          thinkingLevel: state.thinkingLevel,
-          thinkingBudget: state.thinkingBudget,
-          includeThoughts: state.includeThoughts
+          model: turnModel,
+          thinkingLevel: turnThinkingLevel,
+          thinkingBudget: turnThinkingBudget,
+          includeThoughts: turnIncludeThoughts
         });
 
         const genConfig = buildGenerationConfig({
-          model: state.model,
-          temperature: state.temperature,
-          topP: state.topP,
-          topK: state.topK,
-          maxOutputTokens: state.maxOutputTokens,
-          presencePenalty: state.presencePenalty,
-          frequencyPenalty: state.frequencyPenalty,
-          seed: state.seed,
-          stopSequences: state.stopSequences,
-          responseMimeType: state.responseMimeType,
-          responseSchema: state.responseSchema,
+          model: turnModel,
+          temperature: turnTemperature,
+          topP: turnTopP,
+          topK: turnTopK,
+          maxOutputTokens: turnMaxOutputTokens,
+          presencePenalty: turnPresencePenalty,
+          frequencyPenalty: turnFrequencyPenalty,
+          seed: turnSeed,
+          stopSequences: turnStopSequences,
+          responseMimeType: toolDeclarations.length ? "text/plain" : turnResponseMimeType,
+          responseSchema: toolDeclarations.length ? null : turnResponseSchema,
           thinkingConfig
         });
 
@@ -5942,7 +6798,7 @@ import hljs from "highlight.js";
         ];
         const safetySettings = safetyCategories.map(cat => ({
           category: cat,
-          threshold: state.safetyLevel || "BLOCK_NONE"
+          threshold: turnSafetyLevel
         }));
 
         // Combine internal system prompt with user custom prompt isolated per chat
@@ -5954,7 +6810,7 @@ import hljs from "highlight.js";
           : "";
         const imageModeActive = getImageModeForChat(chat) !== "off" && imageEngineReady(chat);
         console.info("[Turn] imagen:", {
-          modelo: state.model,
+          modelo: turnModel,
           modo: getImageModeForChat(chat),
           motor: getImageModelForChat(chat),
           disponible: imageEngineReady(chat) ? "sí" : "no",
@@ -5982,17 +6838,17 @@ import hljs from "highlight.js";
         });
         let activeSystemInstruction = { parts: [{ text: finalSystemInstruction }] };
 
-        const provider = getModelProvider(state.model);
-        let modelInfo = getModelInfo(state.model);
+        const provider = getModelProvider(turnModel);
+        let modelInfo = getModelInfo(turnModel);
         try {
-          modelInfo = await fetchModelMetadata(state.model) || modelInfo;
+          modelInfo = await fetchModelMetadata(turnModel) || modelInfo;
         } catch (error) {
           console.warn("[Tokens] No se pudieron actualizar los límites del modelo:", error);
         }
-        const inputBudget = resolveContextBudget(modelInfo);
+        const inputBudget = resolveContextBudget(modelInfo, turnModel);
         assistantMsg.tokenTelemetry = tokenRuntime.createTelemetryEnvelope({
           requestId: makeId("turn"),
-          model: state.model,
+          model: turnModel,
           modelInfo,
           startedAt: assistantMsg.timestamp
         });
@@ -6024,120 +6880,210 @@ import hljs from "highlight.js";
 
         if (provider === "opencode") {
           const apiKey = requireOpenCodeApiKey();
-          composerStatus.textContent = "Conectando con OpenCode Go…";
+          setChatStatus(chat.id, "Conectando con OpenCode Go…");
 
-          const openAiTools = [stickerToolDeclaration, imageToolDeclaration]
-            .filter(Boolean).length
-            ? toOpenAiTools([stickerToolDeclaration, imageToolDeclaration].filter(Boolean))
+          const openAiTools = customToolDeclarations.length
+            ? toOpenAiTools(customToolDeclarations)
             : undefined;
           const enrichedMessages = await buildModelReadyMessages(chat.messages, {
-            includeImages: supportsImageAttachments(state.model)
+            includeImages: supportsImageAttachments(turnModel),
+            signal: turnSignal
           });
           const workingMessages = toOpenAiMessages({
             chatMessages: enrichedMessages,
             systemInstruction: finalSystemInstruction,
             memoryBlock: memoryRetrieval.block,
-            imageAttachmentsEnabled: supportsImageAttachments(state.model)
+            imageAttachmentsEnabled: supportsImageAttachments(turnModel)
           });
 
-          const estimatedChars = workingMessages.reduce((sum, m) => sum + (typeof m.content === "string" ? m.content.length : 100), 0);
-          const estimatedInputTokens = Math.max(1, Math.round(estimatedChars / 4));
+          // OpenAI-compatible tool loop: stream a turn, execute the tool calls
+          // the model returned, answer them as role:"tool" messages and stream
+          // again until a plain response.
+          const MAX_OPENCODE_TOOL_ROUNDS = executionModeActive ? 10 : 3;
+          let usedExecutionNudge = false;
+          let forceFinalSynthesis = false;
 
-          activeTokenRequest = tokenRuntime.createRequestRecord({
-            id: makeId("opencodecall"),
-            step: 1,
-            startedAt: new Date().toISOString(),
-            preflight: { inputTokens: estimatedInputTokens, totalTokens: estimatedInputTokens }
-          });
-          activeTokenRequest.purpose = "generation";
-          assistantMsg.tokenTelemetry.requests.push(activeTokenRequest);
-          tokenRuntime.recalculateEnvelope(assistantMsg.tokenTelemetry);
-          updateMetricsSidebar(assistantMsg);
+          for (let round = 0; round <= MAX_OPENCODE_TOOL_ROUNDS; round++) {
+            const estimatedChars = workingMessages.reduce((sum, m) => sum + (typeof m.content === "string" ? m.content.length : 100), 0);
+            const estimatedInputTokens = Math.max(1, Math.round(estimatedChars / 4));
 
-          const requestStartedAt = performance.now();
-          activeTokenRequest.status = "running";
+            activeTokenRequest = tokenRuntime.createRequestRecord({
+              id: makeId("opencodecall"),
+              step: round + 1,
+              startedAt: new Date().toISOString(),
+              preflight: { inputTokens: estimatedInputTokens, totalTokens: estimatedInputTokens }
+            });
+            activeTokenRequest.purpose = "generation";
+            assistantMsg.tokenTelemetry.requests.push(activeTokenRequest);
+            tokenRuntime.recalculateEnvelope(assistantMsg.tokenTelemetry);
+            syncViewedMetrics();
 
-          try {
-            // OpenAI-compatible tool loop for send_sticker: stream a turn,
-            // execute the tool calls the model returned, answer them as
-            // role:"tool" messages and stream again until a plain response.
-            const MAX_OPENCODE_TOOL_ROUNDS = 3;
-            for (let round = 0; round <= MAX_OPENCODE_TOOL_ROUNDS; round++) {
+            const requestStartedAt = performance.now();
+            activeTokenRequest.status = "running";
+            let roundUsage = null;
+
+            try {
               const roundContentStart = assistantMsg.content.length;
+              const roundThoughtStart = assistantMsg.thought.length;
               const toolCallAccumulator = new Map();
-              await streamOpenCodeChatTurn({
-                apiKey,
-                baseUrl: state.opencodeBaseUrl || OPENCODE_BASE_URL,
-                model: state.model,
-                messages: workingMessages,
-                tools: openAiTools,
-                temperature: state.temperature,
-                topP: state.topP,
-                maxTokens: state.maxOutputTokens > 0 ? state.maxOutputTokens : 0,
-                presencePenalty: state.presencePenalty,
-                frequencyPenalty: state.frequencyPenalty,
-                seed: state.seed,
-                stopSequences: state.stopSequences,
-                responseFormat: (state.responseMimeType === "application/json" && !openAiTools) ? { type: "json_object" } : null,
-                sessionId: chat.id ? `ses_${chat.id}` : undefined,
-                signal: state.abortController.signal,
-                onContent: (chunk) => {
-                  assistantMsg.content += chunk;
-                  contentDirty = true;
-                  thoughtDirty = true;
-                  scheduleStreamRender();
-                },
-                onThought: (chunk) => {
-                  assistantMsg.thought += chunk;
-                  thoughtDirty = true;
-                  scheduleStreamRender();
-                },
-                onUsage: (usage) => {
-                  const promptTokens = usage.prompt_tokens || estimatedInputTokens;
-                  const outputTokens = usage.completion_tokens || 0;
-                  activeTokenRequest.usage = {
-                    inputTokens: promptTokens,
-                    outputTokens: outputTokens,
-                    totalTokens: usage.total_tokens || (promptTokens + outputTokens)
-                  };
-                  assistantMsg.promptTokens = promptTokens;
-                  assistantMsg.candidatesTokens = outputTokens;
-                  assistantMsg.tokens = usage.total_tokens || (promptTokens + outputTokens);
-                },
-                onToolCall: (delta) => {
-                  if (!delta || typeof delta !== "object" || !delta.function) return;
-                  const index = Number.isFinite(delta.index) ? Number(delta.index) : 0;
-                  const entry = toolCallAccumulator.get(index) || { id: "", name: "", arguments: "" };
-                  if (delta.id) entry.id = delta.id;
-                  if (delta.function?.name) entry.name = delta.function.name;
-                  if (typeof delta.function?.arguments === "string") entry.arguments += delta.function.arguments;
-                  toolCallAccumulator.set(index, entry);
-                }
-              });
+              let receivedAnyDelta = false;
+              const toolsForRound = forceFinalSynthesis ? undefined : openAiTools;
 
-              const pendingCalls = [...toolCallAccumulator.entries()]
-                .sort((a, b) => a[0] - b[0])
-                .map(([, entry]) => {
-                  let args = {};
-                  try {
-                    args = JSON.parse(entry.arguments || "{}");
-                  } catch (error) {
-                    args = {};
+              await runWithTransientRetry(
+                () => streamOpenCodeChatTurn({
+                  apiKey,
+                  baseUrl: state.opencodeBaseUrl || OPENCODE_BASE_URL,
+                  model: turnModel,
+                  messages: workingMessages,
+                  tools: toolsForRound,
+                  temperature: turnTemperature,
+                  topP: turnTopP,
+                  maxTokens: turnMaxOutputTokens > 0 ? turnMaxOutputTokens : 0,
+                  presencePenalty: turnPresencePenalty,
+                  frequencyPenalty: turnFrequencyPenalty,
+                  seed: turnSeed,
+                  stopSequences: turnStopSequences,
+                  responseFormat: (turnResponseMimeType === "application/json" && !toolsForRound) ? { type: "json_object" } : null,
+                  sessionId: chat.id ? `ses_${chat.id}` : undefined,
+                  signal: turnSignal,
+                  onContent: (chunk) => {
+                    receivedAnyDelta = true;
+                    assistantMsg.content += chunk;
+                    contentDirty = true;
+                    thoughtDirty = true;
+                    scheduleStreamRender();
+                  },
+                  onThought: (chunk) => {
+                    receivedAnyDelta = true;
+                    assistantMsg.thought += chunk;
+                    thoughtDirty = true;
+                    scheduleStreamRender();
+                  },
+                  onUsage: (usage) => {
+                    const hasPromptTokens = Number.isFinite(Number(usage.prompt_tokens)) && Number(usage.prompt_tokens) > 0;
+                    const promptTokens = hasPromptTokens ? Number(usage.prompt_tokens) : estimatedInputTokens;
+                    const outputTokens = Number(usage.completion_tokens) || 0;
+                    const reasoningTokens = Number(usage.completion_tokens_details?.reasoning_tokens || 0);
+                    const cachedTokens = Number(usage.prompt_tokens_details?.cached_tokens || 0);
+                    roundUsage = {
+                      inputTokens: promptTokens,
+                      outputTokens,
+                      reasoningTokens,
+                      cachedTokens,
+                      totalTokens: Number(usage.total_tokens) || (promptTokens + outputTokens),
+                      exact: hasPromptTokens,
+                      source: hasPromptTokens ? "provider" : "estimated"
+                    };
+                  },
+                  onToolCall: (delta) => {
+                    receivedAnyDelta = true;
+                    if (!delta || typeof delta !== "object" || (!delta.id && !delta.function)) return;
+                    const index = Number.isFinite(delta.index) ? Number(delta.index) : 0;
+                    const entry = toolCallAccumulator.get(index) || { id: "", name: "", arguments: "" };
+                    if (delta.id) entry.id = delta.id;
+                    if (delta.function?.name) entry.name = delta.function.name;
+                    if (typeof delta.function?.arguments === "string") {
+                      entry.arguments += delta.function.arguments;
+                    } else if (delta.function?.arguments && typeof delta.function.arguments === "object") {
+                      entry.arguments = JSON.stringify(delta.function.arguments);
+                    }
+                    toolCallAccumulator.set(index, entry);
                   }
-                  return {
-                    id: entry.id || makeId("toolcall"),
-                    name: entry.name,
-                    args,
-                    argumentsJson: entry.arguments || "{}"
-                  };
-                })
-                .filter(call => call.name);
-              if (!pendingCalls.length || round === MAX_OPENCODE_TOOL_ROUNDS) break;
+                }),
+                {
+                  signal: turnSignal,
+                  hasReceivedOutput: () => receivedAnyDelta || assistantMsg.content.length > roundContentStart || assistantMsg.thought.length > roundThoughtStart,
+                  onRetry: () => setChatStatus(chat.id, "Conexión interrumpida; reintentando…")
+                }
+              );
+
+              const roundDeltaChars = (assistantMsg.content.length - roundContentStart) + (assistantMsg.thought.length - roundThoughtStart);
+              const fallbackOutputTokens = Math.max(1, Math.round(roundDeltaChars / 4));
+              tokenRuntime.completeRequestRecord(activeTokenRequest, {
+                provider: "opencode-go",
+                usage: roundUsage || {
+                  inputTokens: estimatedInputTokens,
+                  outputTokens: fallbackOutputTokens,
+                  totalTokens: estimatedInputTokens + fallbackOutputTokens,
+                  exact: false,
+                  source: "estimated"
+                },
+                durationMs: performance.now() - requestStartedAt,
+                status: "completed"
+              });
+              tokenRuntime.recalculateEnvelope(assistantMsg.tokenTelemetry);
+              assistantMsg.tokens = assistantMsg.tokenTelemetry.totals.totalTokens;
+              assistantMsg.promptTokens = assistantMsg.tokenTelemetry.totals.inputTokens;
+              assistantMsg.candidatesTokens = assistantMsg.tokenTelemetry.totals.outputTokens;
+              assistantMsg.thoughtsTokens = assistantMsg.tokenTelemetry.totals.reasoningTokens;
+              syncViewedMetrics();
+              activeTokenRequest = null;
+
+              const pendingCalls = forceFinalSynthesis
+                ? []
+                : [...toolCallAccumulator.entries()]
+                  .sort((a, b) => a[0] - b[0])
+                  .map(([idx, entry]) => {
+                    let args = {};
+                    let parseError = "";
+                    try {
+                      args = JSON.parse(entry.arguments || "{}");
+                    } catch (error) {
+                      parseError = error?.message || "JSON inválido";
+                      args = {};
+                    }
+                    return {
+                      id: entry.id || `tc_${round}_${idx}_${makeId("c")}`,
+                      name: entry.name,
+                      args,
+                      parseError,
+                      argumentsJson: entry.arguments || "{}"
+                    };
+                  })
+                  .filter(call => call.name);
 
               const roundContent = assistantMsg.content.slice(roundContentStart).trim();
+
+              if (!pendingCalls.length) {
+                if (
+                  executionModeActive &&
+                  openAiTools &&
+                  !forceFinalSynthesis &&
+                  !usedExecutionNudge &&
+                  round < MAX_OPENCODE_TOOL_ROUNDS &&
+                  shouldNudgeExecutionTurn({ userQuery: queryText, roundText: roundContent, assistantMsg })
+                ) {
+                  usedExecutionNudge = true;
+                  assistantMsg.content = assistantMsg.content.slice(0, roundContentStart);
+                  contentDirty = true;
+                  scheduleStreamRender();
+                  workingMessages.push({ role: "assistant", content: roundContent || "Voy a hacerlo." });
+                  workingMessages.push({
+                    role: "user",
+                    content: "[Sistema] No ejecutaste ninguna herramienta en tu respuesta anterior. Tienes `execute_python` activo ahora mismo: invoca `execute_python` en este turno para ejecutar el código Python y guardar cualquier archivo en `/mnt/data/output/` en lugar de responder con texto de promesa o bloques pasivos."
+                  });
+                  setChatStatus(chat.id, "Solicitando ejecución directa en sandbox…");
+                  continue;
+                }
+                if (!roundContent && provisionalToolTurnContent.trim()) {
+                  assistantMsg.content = assistantMsg.content.slice(0, roundContentStart) + provisionalToolTurnContent;
+                  contentDirty = true;
+                  scheduleStreamRender();
+                }
+                break;
+              }
+              if (round === MAX_OPENCODE_TOOL_ROUNDS) break;
+
+              if (roundContent) {
+                provisionalToolTurnContent += roundContent;
+                assistantMsg.content = assistantMsg.content.slice(0, roundContentStart);
+                contentDirty = true;
+                scheduleStreamRender();
+              }
+
               workingMessages.push({
                 role: "assistant",
-                content: roundContent || null,
+                content: roundContent || "",
                 tool_calls: pendingCalls.map(call => ({
                   id: call.id,
                   type: "function",
@@ -6145,6 +7091,7 @@ import hljs from "highlight.js";
                 }))
               });
 
+              const pendingVisualFollowups = [];
               for (const call of pendingCalls) {
                 const record = {
                   id: call.id || makeId("tool"),
@@ -6155,17 +7102,33 @@ import hljs from "highlight.js";
                 };
                 assistantMsg.toolCalls.push(record);
                 renderToolTrace(toolTraceEl, assistantMsg.toolCalls);
-                composerStatus.textContent = record.summary;
-                if (followStream) scrollToBottom();
+                setChatStatus(chat.id, record.summary);
+                if (isViewedChat() && followStream) scrollToBottom();
 
                 let toolResponse;
                 try {
-                  const result = await executeModelTool(chat, assistantMsg, call);
-                  toolResponse = { ok: true, result };
-                  record.status = "done";
+                  if (call.parseError) {
+                    throw new Error(`Argumentos JSON inválidos para ${call.name}: ${call.parseError}. Corrige el JSON y reintenta.`);
+                  }
+                  const result = await executeModelTool(chat, assistantMsg, call, executionUiHooks, { signal: turnSignal, modelName: turnModel });
+                  if (Array.isArray(result?.renderedImages) && result.renderedImages.length) {
+                    pendingVisualFollowups.push(...result.renderedImages);
+                  }
+                  const toolSucceeded = result?.ok !== false;
+                  toolResponse = {
+                    ok: toolSucceeded,
+                    result: runtime.compactToolResult(call.name, result),
+                    ...(toolSucceeded ? {} : { error: result?.error || "Error durante la ejecución en sandbox" })
+                  };
+                  record.status = toolSucceeded ? "done" : "error";
+                  if (!toolSucceeded) record.error = result?.error || "Error de ejecución";
                   if (call.name === "send_sticker") {
                     record.stickerId = result.stickerId;
                     renderMessageStickers(liveStickerTray, assistantMsg.stickers);
+                  }
+                  if (call.name === "generate_image") {
+                    record.imageCost = result.costNeurons;
+                    renderGeneratedImages(liveImagesTray, assistantMsg.images);
                   }
                 } catch (error) {
                   if (error?.name === "AbortError") throw error;
@@ -6182,41 +7145,55 @@ import hljs from "highlight.js";
                   content: JSON.stringify(toolResponse)
                 });
               }
+              if (pendingVisualFollowups.length && supportsImageAttachments(turnModel)) {
+                workingMessages.push({
+                  role: "user",
+                  content: [
+                    { type: "text", text: "Páginas renderizadas del documento para verificación visual:" },
+                    ...pendingVisualFollowups.slice(0, 4).map(img => ({
+                      type: "image_url",
+                      image_url: { url: img.dataUrl }
+                    }))
+                  ]
+                });
+              }
+              if (round + 1 === MAX_OPENCODE_TOOL_ROUNDS) {
+                forceFinalSynthesis = true;
+                workingMessages.push({
+                  role: "user",
+                  content: "[Sistema] Se alcanzó el límite de iteraciones de herramientas. Presenta ahora una respuesta final clara basada únicamente en los resultados y archivos ya generados."
+                });
+              }
+            } catch (error) {
+              if (activeTokenRequest) {
+                tokenRuntime.completeRequestRecord(activeTokenRequest, {
+                  provider: "opencode-go",
+                  error: displayError(error),
+                  durationMs: performance.now() - requestStartedAt,
+                  status: error?.name === "AbortError" ? "cancelled" : "failed"
+                });
+                tokenRuntime.recalculateEnvelope(assistantMsg.tokenTelemetry);
+                syncViewedMetrics();
+                activeTokenRequest = null;
+              }
+              throw error;
             }
-
-            tokenRuntime.completeRequestRecord(activeTokenRequest, {
-              usage: activeTokenRequest.usage || {
-                inputTokens: estimatedInputTokens,
-                outputTokens: Math.max(1, Math.round((assistantMsg.content?.length || 0) / 4)),
-                totalTokens: estimatedInputTokens + Math.max(1, Math.round((assistantMsg.content?.length || 0) / 4))
-              },
-              durationMs: performance.now() - requestStartedAt,
-              status: "completed"
-            });
-            tokenRuntime.recalculateEnvelope(assistantMsg.tokenTelemetry);
-            updateMetricsSidebar(assistantMsg);
-            activeTokenRequest = null;
-            completed = true;
-          } catch (error) {
-            tokenRuntime.completeRequestRecord(activeTokenRequest, {
-              error: displayError(error),
-              durationMs: performance.now() - requestStartedAt,
-              status: error?.name === "AbortError" ? "cancelled" : "failed"
-            });
-            tokenRuntime.recalculateEnvelope(assistantMsg.tokenTelemetry);
-            updateMetricsSidebar(assistantMsg);
-            throw error;
           }
+          completed = true;
         } else {
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(requireApiKey())}`;
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(turnModel)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(requireApiKey())}`;
 
           // Set when the model rejects function declarations (e.g. a Gemma
           // build without tool support): the step retries without tools.
           let stickerToolsStripped = false;
+          let initialContextPrepared = false;
+          let usedExecutionNudge = false;
+          let forceGeminiSynthesis = false;
+          const maxSteps = executionModeActive ? 10 : 8;
 
-          for (let step = 0; step < 8; step++) {
-          if (state.abortController.signal.aborted) throw new DOMException("Detenido", "AbortError");
-          if (step > 0) composerStatus.textContent = `Continuando con los resultados locales · paso ${step + 1}/8`;
+          for (let step = 0; step <= maxSteps; step++) {
+          if (turnSignal.aborted) throw new DOMException("Detenido", "AbortError");
+          if (step > 0) setChatStatus(chat.id, forceGeminiSynthesis ? "Redactando resumen final…" : `Continuando con los resultados locales · paso ${Math.min(step + 1, maxSteps)}/${maxSteps}`);
 
           const contentBeforeTurn = assistantMsg.content;
           const thoughtBeforeTurn = assistantMsg.thought;
@@ -6226,27 +7203,32 @@ import hljs from "highlight.js";
             safetySettings,
             systemInstruction: activeSystemInstruction
           };
-          if (requestTools.length && !stickerToolsStripped) {
+          if (requestTools.length && !stickerToolsStripped && !forceGeminiSynthesis) {
             bodyData.tools = requestTools;
           }
-          if (toolDeclarations.length && !stickerToolsStripped) {
+          if (toolDeclarations.length && !stickerToolsStripped && !forceGeminiSynthesis) {
             bodyData.toolConfig = { functionCallingConfig: { mode: "AUTO" } };
           }
 
-          composerStatus.textContent = step === 0 ? "Midiendo y optimizando el contexto…" : `Midiendo contexto · paso ${step + 1}/8`;
+          setChatStatus(chat.id, !initialContextPrepared ? "Midiendo y optimizando el contexto…" : `Midiendo contexto · paso ${Math.min(step + 1, maxSteps)}/${maxSteps}`);
           let counted;
           let optimization = null;
-          if (step === 0) {
+          if (!initialContextPrepared) {
+            initialContextPrepared = true;
             if (memoryRetrieval.block && memoryPipeline) {
               bodyData.contents = memoryPipeline.applyToContents(bodyData.contents, memoryRetrieval);
             }
-            optimization = await optimizeInitialRequestContext(chat, bodyData, inputBudget, assistantMsg.tokenTelemetry);
+            optimization = await optimizeInitialRequestContext(chat, bodyData, inputBudget, assistantMsg.tokenTelemetry, {
+              signal: turnSignal,
+              onStatus: (txt) => setChatStatus(chat.id, txt),
+              modelName: turnModel
+            });
             bodyData = optimization.bodyData;
             workingContents = bodyData.contents;
             activeSystemInstruction = bodyData.systemInstruction;
             counted = optimization.count;
           } else {
-            counted = await countGeminiRequestTokens(bodyData);
+            counted = await countGeminiRequestTokens(bodyData, turnModel, turnSignal);
           }
 
           activeTokenRequest = tokenRuntime.createRequestRecord({
@@ -6270,7 +7252,7 @@ import hljs from "highlight.js";
           };
           assistantMsg.tokenTelemetry.requests.push(activeTokenRequest);
           tokenRuntime.recalculateEnvelope(assistantMsg.tokenTelemetry);
-          updateMetricsSidebar(assistantMsg);
+          syncViewedMetrics();
 
           const inputLimit = Number(assistantMsg.tokenTelemetry.modelLimits?.inputTokenLimit || 0);
           if (inputLimit > 0 && activeTokenRequest.preflight.inputTokens > inputLimit) {
@@ -6280,31 +7262,42 @@ import hljs from "highlight.js";
             throw new Error(`La solicitud mínima todavía usa ${formatTokenNumber(activeTokenRequest.preflight.inputTokens)} tokens, por encima del presupuesto local de ${formatTokenNumber(inputBudget)}. Reduce o divide los adjuntos, o aumenta “Contexto por solicitud” en Detalles.`);
           }
 
-          await reserveInputTpm(activeTokenRequest.id, state.model, activeTokenRequest.preflight.inputTokens, ({ seconds, observedTokens, limit }) => {
-            composerStatus.textContent = `Esperando ${seconds} s para respetar ${formatTokenNumber(limit)} TPM · ${formatTokenNumber(observedTokens)} usados`;
-          });
+          await reserveInputTpm(activeTokenRequest.id, turnModel, activeTokenRequest.preflight.inputTokens, ({ seconds, observedTokens, limit }) => {
+            setChatStatus(chat.id, `Esperando ${seconds} s para respetar ${formatTokenNumber(limit)} TPM · ${formatTokenNumber(observedTokens)} usados`);
+          }, turnSignal);
           activeTokenRequest.status = "running";
           const requestStartedAt = performance.now();
           tokenRuntime.recalculateEnvelope(assistantMsg.tokenTelemetry);
-          updateMetricsSidebar(assistantMsg);
-          composerStatus.textContent = step > 0 ? `Continuando con resultados locales · paso ${step + 1}/8` : "";
+          syncViewedMetrics();
+          setChatStatus(chat.id, step > 0 ? `Continuando con resultados locales · paso ${step + 1}/${maxSteps}` : "");
 
           let turn;
+          let receivedGeminiPart = false;
           try {
-            turn = await streamGeminiTurn(url, bodyData, {
-              onPart: (part) => {
-                if (part.thought && typeof part.text === "string") {
-                  assistantMsg.thought += part.text;
-                  thoughtDirty = true;
-                  scheduleStreamRender();
-                } else if (typeof part.text === "string") {
-                  assistantMsg.content += part.text;
-                  contentDirty = true;
-                  thoughtDirty = true;
-                  scheduleStreamRender();
+            turn = await runWithTransientRetry(
+              () => streamGeminiTurn(url, bodyData, {
+                signal: turnSignal,
+                modelName: turnModel,
+                onPart: (part) => {
+                  receivedGeminiPart = true;
+                  if (part.thought && typeof part.text === "string") {
+                    assistantMsg.thought += part.text;
+                    thoughtDirty = true;
+                    scheduleStreamRender();
+                  } else if (typeof part.text === "string") {
+                    assistantMsg.content += part.text;
+                    contentDirty = true;
+                    thoughtDirty = true;
+                    scheduleStreamRender();
+                  }
                 }
+              }),
+              {
+                signal: turnSignal,
+                hasReceivedOutput: () => receivedGeminiPart,
+                onRetry: () => setChatStatus(chat.id, "Conexión interrumpida; reintentando…")
               }
-            });
+            );
           } catch (error) {
             const rawMessage = String(error?.message || "");
             // Some models (notably Gemma builds) reject function declarations
@@ -6318,13 +7311,13 @@ import hljs from "highlight.js";
             ) {
               stickerToolsStripped = true;
               tokenRuntime.completeRequestRecord(activeTokenRequest, {
-                error: `Herramientas rechazadas por el modelo; se reintenta sin stickers: ${displayError(error)}`,
+                error: `Herramientas rechazadas por el modelo; se reintenta sin herramientas: ${displayError(error)}`,
                 durationMs: performance.now() - requestStartedAt,
                 status: "failed"
               });
               tokenRuntime.recalculateEnvelope(assistantMsg.tokenTelemetry);
-              updateMetricsSidebar(assistantMsg);
-              composerStatus.textContent = "El modelo no admite function calling; se continúa sin stickers en este turno.";
+              syncViewedMetrics();
+              setChatStatus(chat.id, "El modelo no admite function calling; se continúa sin herramientas nativas en este turno.");
               step--;
               continue;
             }
@@ -6334,7 +7327,7 @@ import hljs from "highlight.js";
               status: error?.name === "AbortError" ? "cancelled" : "failed"
             });
             tokenRuntime.recalculateEnvelope(assistantMsg.tokenTelemetry);
-            updateMetricsSidebar(assistantMsg);
+            syncViewedMetrics();
             throw error;
           }
 
@@ -6355,16 +7348,16 @@ import hljs from "highlight.js";
             status: "completed"
           });
           tokenRuntime.recalculateEnvelope(assistantMsg.tokenTelemetry);
-          reconcileInputTpm(
+          await reconcileInputTpm(
             activeTokenRequest.id,
-            state.model,
+            turnModel,
             (activeTokenRequest.usage.inputTokens + activeTokenRequest.usage.toolUseInputTokens) || activeTokenRequest.preflight.inputTokens
           );
           assistantMsg.tokens = assistantMsg.tokenTelemetry.totals.totalTokens;
           assistantMsg.promptTokens = assistantMsg.tokenTelemetry.totals.inputTokens;
           assistantMsg.candidatesTokens = assistantMsg.tokenTelemetry.totals.outputTokens;
           assistantMsg.thoughtsTokens = assistantMsg.tokenTelemetry.totals.reasoningTokens;
-          updateMetricsSidebar(assistantMsg);
+          syncViewedMetrics();
           activeTokenRequest = null;
 
           const functionCalls = runtime.extractFunctionCalls(turn.parts);
@@ -6373,10 +7366,32 @@ import hljs from "highlight.js";
             if (!turn.parts.length && (turn.blockReason || turn.finishReason)) {
               throw new Error(`La respuesta fue bloqueada: ${turn.blockReason || turn.finishReason}`);
             }
+            const finalTurnText = assistantMsg.content.substring(contentBeforeTurn.length);
+            if (
+              executionModeActive &&
+              toolDeclarations.length &&
+              !stickerToolsStripped &&
+              !usedExecutionNudge &&
+              step + 1 < maxSteps &&
+              shouldNudgeExecutionTurn({ userQuery: queryText, roundText: finalTurnText, assistantMsg })
+            ) {
+              usedExecutionNudge = true;
+              assistantMsg.content = contentBeforeTurn;
+              assistantMsg.thought = thoughtBeforeTurn;
+              contentDirty = true;
+              thoughtDirty = true;
+              scheduleStreamRender();
+              workingContents.push({ role: "model", parts: turn.parts.length ? turn.parts : [{ text: finalTurnText || "Voy a hacerlo." }] });
+              workingContents.push({
+                role: "user",
+                parts: [{ text: "[Sistema] No invocaste ninguna herramienta en la respuesta anterior. Tienes `execute_python` activo ahora mismo: llama a `execute_python` en este turno para ejecutar el código Python y generar los archivos en `/mnt/data/output/`." }]
+              });
+              setChatStatus(chat.id, "Solicitando ejecución directa en sandbox…");
+              continue;
+            }
             // A silent final turn must not discard the answer the model gave
             // alongside its tool call (e.g. text + send_sticker): restore the
             // provisional text instead of rendering a sticker-only message.
-            const finalTurnText = assistantMsg.content.substring(contentBeforeTurn.length);
             if (!finalTurnText.trim() && provisionalToolTurnContent.trim()) {
               assistantMsg.content = contentBeforeTurn + provisionalToolTurnContent;
               contentDirty = true;
@@ -6401,6 +7416,7 @@ import hljs from "highlight.js";
           workingContents.push({ role: "model", parts: turn.parts });
           const responseParts = [];
 
+          const visualInspectionParts = [];
           for (const call of functionCalls) {
             const record = {
               id: call.id || makeId("tool"),
@@ -6411,14 +7427,23 @@ import hljs from "highlight.js";
             };
             assistantMsg.toolCalls.push(record);
             renderToolTrace(toolTraceEl, assistantMsg.toolCalls);
-            composerStatus.textContent = record.summary;
-            if (followStream) scrollToBottom();
+            setChatStatus(chat.id, record.summary);
+            if (isViewedChat() && followStream) scrollToBottom();
 
             let toolResponse;
             try {
-              const result = await executeModelTool(chat, assistantMsg, call);
-              toolResponse = { ok: true, result: runtime.compactToolResult(call.name, result) };
-              record.status = "done";
+              const result = await executeModelTool(chat, assistantMsg, call, executionUiHooks, { signal: turnSignal, modelName: turnModel });
+              if (Array.isArray(result?.renderedImages) && result.renderedImages.length) {
+                visualInspectionParts.push(...result.renderedImages);
+              }
+              const toolSucceeded = result?.ok !== false;
+              toolResponse = {
+                ok: toolSucceeded,
+                result: runtime.compactToolResult(call.name, result),
+                ...(toolSucceeded ? {} : { error: result?.error || "Error durante la ejecución en sandbox" })
+              };
+              record.status = toolSucceeded ? "done" : "error";
+              if (!toolSucceeded) record.error = result?.error || "Error de ejecución";
               if (call.name === "send_sticker") {
                 record.stickerId = result.stickerId;
                 renderMessageStickers(liveStickerTray, assistantMsg.stickers);
@@ -6439,12 +7464,63 @@ import hljs from "highlight.js";
             responseParts.push(runtime.makeFunctionResponsePart(call, toolResponse));
           }
 
+          if (visualInspectionParts.length && supportsImageAttachments(turnModel)) {
+            responseParts.push({ text: "Páginas renderizadas del PDF generado para inspección visual de diseño, márgenes y saltos de página:" });
+            for (const snap of visualInspectionParts.slice(0, 4)) {
+              const b64 = String(snap.dataUrl || "").split(",")[1];
+              if (b64) {
+                responseParts.push({ inline_data: { mime_type: snap.mime || "image/png", data: b64 } });
+              }
+            }
+          }
+
           assistantMsg.agentTurns.push({ modelParts, responseParts });
           workingContents.push({ role: "user", parts: responseParts });
+          if (step + 1 === maxSteps) {
+            forceGeminiSynthesis = true;
+            workingContents.push({
+              role: "user",
+              parts: [{ text: "[Sistema] Se alcanzó el límite de iteraciones de herramientas. Presenta ahora una respuesta final clara basada únicamente en los resultados y archivos ya generados." }]
+            });
+          }
         }
       }
 
-      if (!completed) throw new Error("El agente alcanzó el límite de 8 pasos sin producir una respuesta final");
+      if (!completed && (assistantMsg.content.trim() || assistantMsg.toolCalls.length || assistantMsg.generatedFiles.length)) {
+        completed = true;
+      }
+      if (!completed) throw new Error(`El agente alcanzó el límite de ${executionModeActive ? 10 : 8} pasos sin producir una respuesta final`);
+
+        // Fallback Python fence execution: if a model without native tool calling
+        // (or after exhausting the anti-preamble nudge) responded with a ```python block
+        // in execution mode without having invoked execute_python, run it in the sandbox.
+        if (executionModeActive && !assistantMsg.toolCalls.some(t => t.name === "execute_python")) {
+          const fallbackCode = extractPythonFence(assistantMsg.content);
+          if (fallbackCode) {
+            const call = { id: makeId("tool"), name: "execute_python", args: { code: fallbackCode } };
+            const record = {
+              id: call.id,
+              name: call.name,
+              summary: "Ejecutar bloque Python",
+              status: "running",
+              startedAt: new Date().toISOString()
+            };
+            assistantMsg.toolCalls.push(record);
+            renderToolTrace(toolTraceEl, assistantMsg.toolCalls);
+            setChatStatus(chat.id, record.summary);
+            try {
+              const result = await executeModelTool(chat, assistantMsg, call, executionUiHooks, { signal: turnSignal, modelName: turnModel });
+              record.status = result.ok ? "done" : "error";
+              if (!result.ok) record.error = result.error || "Error al ejecutar Python";
+            } catch (error) {
+              if (error?.name === "AbortError") throw error;
+              record.status = "error";
+              record.error = displayError(error);
+            }
+            record.completedAt = new Date().toISOString();
+            renderToolTrace(toolTraceEl, assistantMsg.toolCalls);
+          }
+        }
 
         // Text-protocol image calls: models without native function calling
         // (Gemma) declare generations as ```reverie-image blocks; the app
@@ -6468,7 +7544,7 @@ import hljs from "highlight.js";
               assistantMsg.toolCalls.push(record);
               renderToolTrace(toolTraceEl, assistantMsg.toolCalls);
               try {
-                const result = await executeImageTool(chat, assistantMsg, { name: "generate_image", args: protocolCall });
+                const result = await executeImageTool(chat, assistantMsg, { name: "generate_image", args: protocolCall }, { signal: turnSignal, modelName: turnModel });
                 record.status = "done";
                 record.imageCost = result.costNeurons;
                 renderGeneratedImages(liveImagesTray, assistantMsg.images);
@@ -6484,33 +7560,35 @@ import hljs from "highlight.js";
         }
 
         if (!assistantMsg.content.trim()) {
-          assistantMsg.content = (assistantMsg.stickers.length || assistantMsg.images.length)
+          assistantMsg.content = (assistantMsg.stickers.length || assistantMsg.images.length || assistantMsg.generatedFiles.length)
             ? ""
             : (assistantMsg.toolCalls.length ? "Acciones completadas." : "El modelo no devolvió contenido.");
           contentDirty = true;
         }
 
         if (streamRenderFrame) cancelAnimationFrame(streamRenderFrame);
-        renderStreamFrame();
+        renderStreamFrame(true);
 
         // Post-render DIL hydration
         await hydrateDILMessage(contentEl, preprocessDIL(assistantMsg.content));
 
-        // Process Canvas artifacts or patches
-        const { artifacts: extractedArts, patches: extractedPatches } = extractArtifactsFromMessage(assistantMsg.content);
-        let hasCanvasUpdate = false;
-        for (const art of extractedArts) {
-          artifactManager.create({ ...art, chatId: chat.id });
-          hasCanvasUpdate = true;
-        }
-        for (const patch of extractedPatches) {
-          const patchRes = artifactManager.updateWithPatch(patch);
-          if (patchRes.success) {
+        // Process Canvas artifacts or patches only if this chat is currently viewed
+        if (isViewedChat()) {
+          const { artifacts: extractedArts, patches: extractedPatches } = extractArtifactsFromMessage(assistantMsg.content);
+          let hasCanvasUpdate = false;
+          for (const art of extractedArts) {
+            artifactManager.create({ ...art, chatId: chat.id });
             hasCanvasUpdate = true;
           }
-        }
-        if (hasCanvasUpdate) {
-          openCanvas(artifactManager.getActive()?.id);
+          for (const patch of extractedPatches) {
+            const patchRes = artifactManager.updateWithPatch(patch);
+            if (patchRes.success) {
+              hasCanvasUpdate = true;
+            }
+          }
+          if (hasCanvasUpdate) {
+            openCanvas(artifactManager.getActive()?.id);
+          }
         }
 
         if (assistantMsg.thought) {
@@ -6523,28 +7601,22 @@ import hljs from "highlight.js";
         const liveWebEvidence = createWebEvidenceElement(assistantMsg.webEvidence);
         if (liveWebEvidence) liveBlock.appendChild(liveWebEvidence);
 
-        if (Array.isArray(assistantMsg.variants)) {
-          assistantMsg.variants.push({
-            content: assistantMsg.content,
-            thought: assistantMsg.thought,
-            toolCalls: assistantMsg.toolCalls,
-            agentTurns: assistantMsg.agentTurns,
-            stickers: assistantMsg.stickers,
-            webEvidence: assistantMsg.webEvidence,
-            tokenTelemetry: assistantMsg.tokenTelemetry,
-            tokens: assistantMsg.tokens,
-            subsequentMessages: []
-          });
-          assistantMsg.activeVariantIndex = assistantMsg.variants.length - 1;
-        }
+        if (generationSession.discardOnAbort) return;
+        pushVariantEntry();
 
+        const chatStillActive = !chat.deletedAt && state.conversations.some(c => c.id === chat.id);
         assistantMsg.tokenTelemetry.complete = true;
         assistantMsg.tokenTelemetry.completedAt = new Date().toISOString();
+        chat.updatedAt = assistantMsg.tokenTelemetry.completedAt;
         chat.messages.push(assistantMsg);
-        await persist({ history: false });
-        observeCurrentConversationMemory().catch(error => console.warn("[Memory] Indexación posterior al turno:", error));
+        if (chatStillActive) {
+          await persist({ history: false, chat });
+          observeCurrentConversationMemory(chat).catch(error => console.warn("[Memory] Indexación posterior al turno:", error));
+        }
 
       } catch (err) {
+        if (generationSession.discardOnAbort) return;
+        const chatStillActive = !chat.deletedAt && state.conversations.some(c => c.id === chat.id);
         if (assistantMsg.tokenTelemetry) {
           assistantMsg.tokenTelemetry.complete = false;
           assistantMsg.tokenTelemetry.completedAt = new Date().toISOString();
@@ -6558,7 +7630,7 @@ import hljs from "highlight.js";
           assistantMsg.promptTokens = assistantMsg.tokenTelemetry.totals.inputTokens;
           assistantMsg.candidatesTokens = assistantMsg.tokenTelemetry.totals.outputTokens;
           assistantMsg.thoughtsTokens = assistantMsg.tokenTelemetry.totals.reasoningTokens;
-          updateMetricsSidebar(assistantMsg);
+          syncViewedMetrics();
         }
         for (const toolCall of assistantMsg.toolCalls) {
           if (toolCall.status === "running") {
@@ -6567,50 +7639,63 @@ import hljs from "highlight.js";
           }
         }
         renderToolTrace(toolTraceEl, assistantMsg.toolCalls);
-        if (err.name === "AbortError") {
+        if (err?.name === "AbortError") {
           if (streamRenderFrame) cancelAnimationFrame(streamRenderFrame);
           if (assistantMsg.content) assistantMsg.content += "\n\n*[Detenido por el usuario]*";
           else if (assistantMsg.toolCalls.length) assistantMsg.content = "*[Ejecución detenida por el usuario]*";
           contentDirty = true;
-          renderStreamFrame();
+          renderStreamFrame(true);
           if (assistantMsg.content || assistantMsg.toolCalls.length || assistantMsg.tokenTelemetry?.requests?.length) {
             if (!assistantMsg.content) assistantMsg.content = "*[Ejecución detenida por el usuario]*";
-            chat.messages.push(assistantMsg);
-            await persist({ history: false });
-            observeCurrentConversationMemory().catch(error => console.warn("[Memory] Indexación posterior al turno detenido:", error));
+            pushVariantEntry();
+            chat.updatedAt = new Date().toISOString();
+            if (!chat.messages.includes(assistantMsg)) chat.messages.push(assistantMsg);
+            if (chatStillActive) {
+              await persist({ history: false, chat });
+              observeCurrentConversationMemory(chat).catch(error => console.warn("[Memory] Indexación posterior al turno detenido:", error));
+            }
           }
         } else {
           const errorMessage = displayError(err);
           contentEl.innerHTML = `<span style="color: #f5c2c7; font-size: 13px;">${escapeHtml(errorMessage)}</span>`;
           assistantMsg.error = errorMessage;
-          if (assistantMsg.content || assistantMsg.toolCalls.length || assistantMsg.tokenTelemetry?.requests?.length) {
-            assistantMsg.content = `${assistantMsg.content}${assistantMsg.content ? "\n\n" : ""}No se pudo completar la operación: ${errorMessage}`;
-            chat.messages.push(assistantMsg);
-            await persist({ history: false });
-            observeCurrentConversationMemory().catch(error => console.warn("[Memory] Indexación posterior al error:", error));
+          assistantMsg.content = `${assistantMsg.content}${assistantMsg.content ? "\n\n" : ""}No se pudo completar la operación: ${errorMessage}`;
+          pushVariantEntry();
+          chat.updatedAt = new Date().toISOString();
+          if (!chat.messages.includes(assistantMsg)) chat.messages.push(assistantMsg);
+          if (chatStillActive) {
+            await persist({ history: false, chat });
+            observeCurrentConversationMemory(chat).catch(error => console.warn("[Memory] Indexación posterior al error:", error));
+          }
+          if (!isViewedChat()) {
+            showToast(`Error en “${chat.title || "otra conversación"}”: ${errorMessage}`, "error");
           }
         }
       } finally {
         if (streamRenderFrame) cancelAnimationFrame(streamRenderFrame);
         messagesContainer.removeEventListener("scroll", handleStreamScroll);
-        composerStatus.textContent = "";
-        setGeneratingState(false);
-        renderMessages();
-        updateScrollBottomButton();
+        activeGenerations.delete(chat.id);
+        renderChatList();
+        if (isViewedChat()) {
+          updateComposerGenerationUI();
+          renderMessages();
+          updateScrollBottomButton();
+        }
       }
     }
 
-    function setGeneratingState(generating) {
-      state.isGenerating = generating;
-      if (generating) {
+    function updateComposerGenerationUI() {
+      const session = getChatGeneration(state.currentChatId);
+      if (session) {
         btnSend.classList.add("btn-stop");
         btnSendLabel.textContent = "Detener";
         btnSend.setAttribute("aria-label", "Detener generación");
+        composerStatus.textContent = session.statusText || "";
       } else {
         btnSend.classList.remove("btn-stop");
         btnSendLabel.textContent = "Enviar";
         btnSend.setAttribute("aria-label", "Enviar mensaje");
-        state.abortController = null;
+        composerStatus.textContent = "";
       }
       updateSendAvailability();
     }
@@ -6706,8 +7791,9 @@ import hljs from "highlight.js";
     });
 
     btnSend.addEventListener("click", () => {
-      if (state.isGenerating) {
-        if (state.abortController) state.abortController.abort();
+      const running = getChatGeneration(state.currentChatId);
+      if (running) {
+        running.abortController?.abort();
       } else {
         sendMessage();
       }
@@ -6730,9 +7816,17 @@ import hljs from "highlight.js";
     }
 
     btnNewChat.addEventListener("click", () => {
-      createNewChat();
+      createNewChat({ chatMode: state.defaultChatMode === "execution" ? "study" : state.defaultChatMode });
       if (window.innerWidth <= 768) closeMobileDrawers();
     });
+
+    if (btnNewAgenticChat) {
+      btnNewAgenticChat.addEventListener("click", () => {
+        createNewChat({ chatMode: "execution" });
+        if (window.innerWidth <= 768) closeMobileDrawers();
+        showToast("Nueva conversación en Modo Agéntico (Python y Documentos).", "info");
+      });
+    }
 
     btnToggleSidebar.addEventListener("click", () => {
       if (window.innerWidth <= 768) {
@@ -6740,6 +7834,8 @@ import hljs from "highlight.js";
       } else {
         sidebar.classList.add("collapsed");
         btnExpandSidebar.style.display = "flex";
+        btnExpandSidebar.setAttribute("aria-expanded", "false");
+        btnToggleSidebar.setAttribute("aria-expanded", "false");
       }
     });
 
@@ -6754,6 +7850,8 @@ import hljs from "highlight.js";
       } else {
         sidebar.classList.remove("collapsed");
         btnExpandSidebar.style.display = "none";
+        btnExpandSidebar.setAttribute("aria-expanded", "true");
+        btnToggleSidebar.setAttribute("aria-expanded", "true");
       }
     });
 
@@ -6761,15 +7859,25 @@ import hljs from "highlight.js";
       const chat = getCurrentChat();
       if (!chat) return;
       if (confirm("¿Vaciar esta conversación? Se guardará una revisión recuperable antes del cambio.")) {
+        const running = activeGenerations.get(chat.id);
+        if (running) {
+          running.discardOnAbort = true;
+          running.abortController?.abort();
+        }
+        executionEngine.terminate(chat.id, "Conversación vaciada");
         const previousMessages = StorageManager.clone(chat.messages);
+        const previousMemory = chat.contextMemory || null;
+        chat.clearEpoch = (chat.clearEpoch || 0) + 1;
         chat.messages = [];
-        const saved = await persist({ history: true, requireDatabase: true });
+        chat.contextMemory = null;
+        const saved = await persist({ history: true, requireDatabase: true, chat });
         if (saved) {
-          renderMessages();
-          await observeCurrentConversationMemory();
+          if (state.currentChatId === chat.id) renderMessages();
+          await observeCurrentConversationMemory(chat);
           showToast("Conversación vaciada con una revisión de seguridad.");
         } else {
           chat.messages = previousMessages;
+          chat.contextMemory = previousMemory;
         }
       }
     });
@@ -6777,6 +7885,12 @@ import hljs from "highlight.js";
     btnClearAll.addEventListener("click", async () => {
       if (confirm("¿Mover todas las conversaciones a la papelera? Podrás restaurarlas desde Ajustes.")) {
         if (!state.storageReady) return showToast("No se puede proteger esta operación sin IndexedDB.", "error");
+        for (const [, session] of activeGenerations) {
+          session.discardOnAbort = true;
+          session.abortController?.abort();
+        }
+        executionEngine.terminate(null, "Conversaciones eliminadas");
+        chatDrafts.clear();
         setStorageStatus("saving", "Protegiendo");
         const moved = await StorageManager.clearAllConversations();
         if (!moved) return showToast("La operación se canceló porque alguna conversación no pudo protegerse.", "error");
@@ -7058,7 +8172,7 @@ import hljs from "highlight.js";
         await memoryPipeline.waitForIdle();
         lastMemorySnapshotId = await memoryStore.resetChatIndex(chat.id, "manual-rebuild");
         if (btnMemoryRollback) btnMemoryRollback.disabled = !lastMemorySnapshotId;
-        await observeCurrentConversationMemory();
+        await observeCurrentConversationMemory(chat);
         await memoryPipeline.resume();
         await memoryPipeline.run({ maxBatches: 1 });
         showToast("Índice de memoria reconstruido. El chat original permaneció intacto.");
@@ -7135,6 +8249,14 @@ import hljs from "highlight.js";
     if (!isInfoSidebarOpen) {
       infoSidebar.classList.add("collapsed");
     }
+    if (btnToggleInfo) {
+      const desktopExpanded = window.innerWidth > 768 ? isInfoSidebarOpen : false;
+      btnToggleInfo.setAttribute("aria-expanded", String(desktopExpanded));
+      btnToggleInfo.setAttribute("aria-label", desktopExpanded ? "Ocultar detalles" : "Mostrar detalles");
+    }
+    if (btnToggleSidebar && window.innerWidth > 768) {
+      btnToggleSidebar.setAttribute("aria-expanded", String(!sidebar.classList.contains("collapsed")));
+    }
 
     function toggleInfoSidebar() {
       if (window.innerWidth <= 768) {
@@ -7148,6 +8270,8 @@ import hljs from "highlight.js";
         infoSidebar.classList.toggle("collapsed");
         isInfoSidebarOpen = !infoSidebar.classList.contains("collapsed");
         localStorage.setItem("agy_info_sidebar_open", isInfoSidebarOpen);
+        btnToggleInfo.setAttribute("aria-expanded", String(isInfoSidebarOpen));
+        btnToggleInfo.setAttribute("aria-label", isInfoSidebarOpen ? "Ocultar detalles" : "Mostrar detalles");
       }
     }
 
@@ -7220,7 +8344,7 @@ import hljs from "highlight.js";
 
       const tokenRuntime = window.ReverieTokenTelemetry;
       const chat = getCurrentChat();
-      const effectiveMessage = lastMsg || chat?.messages?.filter(message => message.role === "model").at(-1) || null;
+      const effectiveMessage = lastMsg || getChatGeneration(chat?.id)?.assistantMsg || chat?.messages?.filter(message => message.role === "model").at(-1) || null;
       const messageTelemetry = tokenRuntime && effectiveMessage
         ? tokenRuntime.getMessageTelemetry(effectiveMessage)
         : null;
@@ -7414,11 +8538,17 @@ import hljs from "highlight.js";
       document.head.appendChild(manifestLink);
 
       if ("serviceWorker" in navigator) {
-        window.addEventListener("load", () => {
-          navigator.serviceWorker.register("./sw.js").catch(err => {
-            console.warn("SW registration:", err);
+        if (import.meta.env?.DEV) {
+          navigator.serviceWorker.getRegistrations().then(regs => {
+            for (const reg of regs) reg.unregister();
+          }).catch(() => {});
+        } else {
+          window.addEventListener("load", () => {
+            navigator.serviceWorker.register("./sw.js").catch(err => {
+              console.warn("SW registration:", err);
+            });
           });
-        });
+        }
       }
     }
 

@@ -81,10 +81,19 @@ export function applySearchReplacePatch(sourceCode = "", patchText = "") {
 
   for (let i = 0; i < blocks.length; i++) {
     const { search, replace } = blocks[i];
+    if (!search || !search.trim()) {
+      return {
+        success: false,
+        updatedCode: source,
+        appliedBlocks: appliedCount,
+        diffStats: { addedLines: 0, removedLines: 0 },
+        error: `Bloque SEARCH vacío en parche #${i + 1}.`
+      };
+    }
 
-    // 1. Direct exact match
+    // 1. Direct exact match (callback prevents $&/$1 replacement pattern corruption)
     if (currentCode.includes(search)) {
-      currentCode = currentCode.replace(search, replace);
+      currentCode = currentCode.replace(search, () => replace);
       appliedCount++;
       continue;
     }
@@ -213,6 +222,7 @@ export function extractArtifactsFromMessage(messageText = "") {
  */
 export function prepareSandboxIframePayload(code = "", type = "html", options = {}) {
   const safeCode = String(code || "");
+  const sandboxCspMeta = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' \'unsafe-eval\' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://unpkg.com; style-src \'unsafe-inline\' https:; img-src data: blob: https:; font-src data: https:; connect-src https:;">';
 
   const consoleShim = `
 <script>
@@ -261,6 +271,7 @@ export function prepareSandboxIframePayload(code = "", type = "html", options = 
 <html>
 <head>
 <meta charset="utf-8">
+${sandboxCspMeta}
 <style>
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%;
@@ -278,12 +289,15 @@ ${safeCode}
   }
 
   if (type === "html") {
-    // If it has <html> or <head>, inject consoleShim before </head> or at the top
-    if (/<head\b/i.test(safeCode)) {
-      return safeCode.replace(/<head\b[^>]*>/i, `$&${consoleShim}`);
+    // Only match real document <head>/<html> tags appearing before any <script> element
+    const firstScriptIdx = safeCode.search(/<script\b/i);
+    const headMatch = safeCode.match(/<head\b[^>]*>/i);
+    if (headMatch && (firstScriptIdx === -1 || headMatch.index < firstScriptIdx)) {
+      return `${safeCode.slice(0, headMatch.index + headMatch[0].length)}${sandboxCspMeta}${consoleShim}${safeCode.slice(headMatch.index + headMatch[0].length)}`;
     }
-    if (/<html\b/i.test(safeCode)) {
-      return safeCode.replace(/<html\b[^>]*>/i, `$&<head>${consoleShim}</head>`);
+    const htmlMatch = safeCode.match(/<html\b[^>]*>/i);
+    if (htmlMatch && (firstScriptIdx === -1 || htmlMatch.index < firstScriptIdx)) {
+      return `${safeCode.slice(0, htmlMatch.index + htmlMatch[0].length)}<head>${sandboxCspMeta}${consoleShim}</head>${safeCode.slice(htmlMatch.index + htmlMatch[0].length)}`;
     }
     // Simple fragment
     return `<!DOCTYPE html>
@@ -291,6 +305,7 @@ ${safeCode}
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+${sandboxCspMeta}
 <style>
   body {
     margin: 0; padding: 16px;
@@ -311,6 +326,7 @@ ${safeCode}
 <html>
 <head>
 <meta charset="utf-8">
+${sandboxCspMeta}
 <style>
   body { margin: 16px; background: #0d0d12; color: #f0f0f5; font-family: monospace; white-space: pre-wrap; }
 </style>

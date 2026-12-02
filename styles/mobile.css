@@ -149,7 +149,7 @@
 
       .info-header {
         position: sticky;
-        top: 15px;
+        top: 0;
         z-index: 3;
         padding: 10px 16px 12px !important;
         background: #111116;
@@ -538,13 +538,19 @@
       }
 
       .sticker-editor {
-        grid-template-columns: 92px minmax(0, 1fr);
+        grid-template-columns: 1fr !important;
         gap: 10px;
       }
 
       .sticker-upload-preview {
+        max-width: 120px;
         min-height: 92px;
         align-self: start;
+      }
+
+      .sticker-editor-fields > * {
+        min-width: 0;
+        max-width: 100%;
       }
 
       .sticker-editor-grid,
@@ -586,7 +592,8 @@
       }
 
       .app-toast {
-        bottom: calc(var(--composer-height, 72px) + 14px);
+        top: calc(12px + env(safe-area-inset-top, 0px));
+        bottom: auto;
       }
 
       .modal-overlay {
@@ -703,8 +710,37 @@
         inset: 0 !important;
         width: 100% !important;
         max-width: 100% !important;
-        height: 100vh !important;
-        z-index: 50 !important;
+        height: var(--app-height, 100dvh) !important;
+        z-index: 95 !important;
+      }
+
+      .canvas-header {
+        height: auto;
+        min-height: 44px;
+        flex-wrap: wrap;
+        padding: 8px 10px;
+        gap: 6px;
+      }
+
+      .canvas-header-left {
+        max-width: calc(100% - 170px);
+        flex: 1 1 auto;
+      }
+
+      .canvas-actions {
+        margin-left: auto;
+        flex-shrink: 0;
+      }
+
+      .canvas-tabs {
+        order: 3;
+        width: 100%;
+        justify-content: stretch;
+      }
+
+      .canvas-tab {
+        flex: 1 1 0;
+        justify-content: center;
       }
     }
 

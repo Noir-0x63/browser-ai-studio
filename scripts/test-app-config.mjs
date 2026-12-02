@@ -4,9 +4,12 @@ import {
   PROVIDERS,
   DEFAULT_API_KEY,
   DEFAULT_SYSTEM_PROMPT,
+  EXECUTION_SYSTEM_PROMPT,
   ROLEPLAY_SYSTEM_PROMPT,
   CASUAL_SYSTEM_PROMPT,
   normalizeChatMode,
+  isExecutionChatMode,
+  canSwitchChatMode,
   getBasePromptForChatMode,
   getModelProvider,
   getModelFamily,
@@ -30,8 +33,15 @@ assert.equal(PROVIDERS.google.id, "google");
 assert.equal(PROVIDERS.opencode.id, "opencode");
 assert.equal(getModelProvider("deepseek-r1"), "opencode");
 assert.equal(getModelProvider("qwen-2.5-coder-32b"), "opencode");
+assert.equal(getModelProvider("qwen4-max"), "opencode");
+assert.equal(getModelProvider("glm-5.3"), "opencode");
+assert.equal(getModelProvider("grok-4.7"), "opencode");
+assert.equal(getModelProvider("gpt-5.6-luna"), "opencode");
+assert.equal(getModelProvider("claude-haiku-5-5"), "opencode");
+assert.equal(getModelProvider("gemini-4-argon"), "opencode");
 assert.equal(getModelProvider("gemini-3.8-flash"), "google");
 assert.equal(getModelProvider("gemma-4-31b-it"), "google");
+assert.match(EXECUTION_SYSTEM_PROMPT, /REGLA DE EJECUCIÓN INMEDIATA/);
 
 assert.equal(normalizeChatMode("study"), "study");
 assert.equal(normalizeChatMode("roleplay"), "roleplay");
@@ -167,5 +177,25 @@ assert.match(promptB, /Stickers permitidos: 1/);
 const promptC = buildChatSystemInstruction({ chat: chatC, internalFallback: "Base limpia" });
 assert.match(promptC, /Base limpia/);
 assert.doesNotMatch(promptC, /Instrucción adicional personalizada del usuario/);
+
+// Tests for Execution Mode & Immutability
+assert.equal(normalizeChatMode("execution"), "execution");
+assert.equal(isExecutionChatMode("execution"), true);
+assert.equal(isExecutionChatMode("study"), false);
+assert.equal(CHAT_MODES.execution.immutable, true);
+assert.match(EXECUTION_SYSTEM_PROMPT, /\/mnt\/data\/output/);
+assert.equal(getBasePromptForChatMode("execution"), EXECUTION_SYSTEM_PROMPT);
+
+assert.equal(canSwitchChatMode("study", "execution", 0), false);
+assert.equal(canSwitchChatMode("execution", "study", 0), false);
+assert.equal(canSwitchChatMode("study", "execution", 1), false);
+assert.equal(canSwitchChatMode("execution", "study", 1), false);
+assert.equal(canSwitchChatMode("execution", "execution", 5), true);
+assert.equal(canSwitchChatMode("study", "roleplay", 3), true);
+
+const execChat = { id: "chat-exec", chatMode: "execution" };
+const execPrompt = buildChatSystemInstruction({ chat: execChat, internalFallback: DEFAULT_SYSTEM_PROMPT });
+assert.match(execPrompt, /sandbox Python/i);
+assert.doesNotMatch(execPrompt, /puramente conversacional o narrativa/);
 
 console.log("app-config: ok");

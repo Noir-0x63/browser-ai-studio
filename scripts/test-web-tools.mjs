@@ -22,6 +22,10 @@ assert.equal(supportsWebAndFunctionTools("gemini-2.5-flash"), false);
 assert.equal(isPublicWebUrl("https://example.com/docs"), true);
 assert.equal(isPublicWebUrl("http://127.0.0.1:8080/private"), false);
 assert.equal(isPublicWebUrl("http://192.168.1.2/status"), false);
+assert.equal(isPublicWebUrl("http://100.64.0.1/cgnat"), false);
+assert.equal(isPublicWebUrl("http://[::]/unspecified"), false);
+assert.equal(isPublicWebUrl("http://[::ffff:127.0.0.1]/loopback"), false);
+assert.equal(isPublicWebUrl("http://[::ffff:169.254.169.254]/meta"), false);
 
 const urls = extractWebUrls("Lee https://example.com/a, https://example.com/a y http://localhost:3000/x");
 assert.deepEqual(urls.urls, ["https://example.com/a"]);

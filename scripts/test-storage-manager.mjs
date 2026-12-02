@@ -28,7 +28,7 @@ const original = { nested: { messages: ["dato"] } };
 const cloned = StorageManager.clone(original);
 cloned.nested.messages.push("nuevo");
 assert.deepEqual(original, { nested: { messages: ["dato"] } });
-assert.equal(StorageManager.dbVersion, 4, "el banco de stickers usa una migración aditiva explícita");
+assert.equal(StorageManager.dbVersion, 5, "el almacén generatedFiles usa una migración aditiva explícita sobre stickers");
 
 globalThis.indexedDB = indexedDB;
 globalThis.IDBKeyRange = IDBKeyRange;
@@ -53,8 +53,9 @@ await new Promise((resolve, reject) => {
 StorageManager.dbName = migrationDbName;
 StorageManager.db = null;
 await StorageManager.init();
-assert.equal(StorageManager.db.version, 4);
+assert.equal(StorageManager.db.version, 5);
 assert.equal(StorageManager.db.objectStoreNames.contains("stickers"), true);
+assert.equal(StorageManager.db.objectStoreNames.contains("generatedFiles"), true);
 assert.equal((await StorageManager.getConversation("chat-before-stickers"))?.messages[0].content, "dato importante", "la migración conserva chats existentes");
 
 const stickerBlob = new Blob([Uint8Array.from([0x89, 0x50, 0x4e, 0x47])], { type: "image/png" });
@@ -63,6 +64,35 @@ assert.equal((await StorageManager.getSticker("happy_01"))?.name, "Feliz");
 assert.equal(await StorageManager.setStickerArchived("happy_01", true), true);
 assert.equal(await StorageManager.getSticker("happy_01"), null, "un sticker archivado no se ofrece al modelo");
 assert.equal((await StorageManager.getSticker("happy_01", true))?.name, "Feliz", "el blob archivado permanece disponible para mensajes históricos");
+
+// Newer IDB chat must never be overwritten by an older localStorage snapshot even with more messages
+const freshChat = {
+  id: "chat-fresh-wins",
+  title: "Nuevo",
+  updatedAt: "2026-12-02T12:00:00.000Z",
+  messages: [{ id: "m1", role: "user", content: "editado y vaciado" }]
+};
+assert.equal(await StorageManager.saveConversation(freshChat, { preserveTimestamp: true }), true);
+localStorage.setItem("agy_conversations", JSON.stringify([{
+  id: "chat-fresh-wins",
+  title: "Viejo",
+  updatedAt: "2026-12-01T12:00:00.000Z",
+  messages: [
+    { id: "m1", role: "user", content: "uno" },
+    { id: "m2", role: "model", content: "dos" },
+    { id: "m3", role: "user", content: "tres" }
+  ]
+}]));
+await StorageManager.migrateFromLocalStorage();
+const afterMigration = await StorageManager.getConversation("chat-fresh-wins");
+assert.equal(afterMigration.messages.length, 1);
+assert.equal(afterMigration.messages[0].content, "editado y vaciado");
+
+const attBlob = new Blob(["hola"], { type: "text/plain" });
+assert.equal(await StorageManager.saveAttachment({ id: "att-del-1", chatId: "chat-fresh-wins", messageId: "m1", name: "a.txt", type: "text/plain", size: 4, blob: attBlob }), true);
+assert.equal(await StorageManager.deleteAttachmentsByChat("chat-fresh-wins"), true);
+assert.equal(await StorageManager.getAttachment("att-del-1"), null);
+
 StorageManager.db.close();
 await new Promise(resolve => {
   const request = indexedDB.deleteDatabase(migrationDbName);

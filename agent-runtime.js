@@ -113,8 +113,31 @@ export function compactToolResult(name, value) {
       stderr: clipText(value.stderr, 12_000)
     };
   }
+  if (name === "execute_python" && value && typeof value === "object") {
+    return {
+      ...value,
+      stdout: clipText(value.stdout, 12_000),
+      stderr: clipText(value.stderr, 8_000)
+    };
+  }
+  if (name === "sandbox_files" && value && typeof value === "object") {
+    return {
+      ...value,
+      content: typeof value.content === "string" ? clipText(value.content, 24_000) : value.content,
+      files: Array.isArray(value.files) ? value.files.slice(0, 300) : value.files
+    };
+  }
+  if (name === "inspect_generated_document" && value && typeof value === "object") {
+    const clean = { ...value };
+    if (Array.isArray(clean.renderedImages)) {
+      clean.renderedPageCount = clean.renderedImages.length;
+      delete clean.renderedImages;
+    }
+    return clean;
+  }
   const cloned = cloneJson(value);
   const serialized = JSON.stringify(cloned);
+  if (!serialized) return cloned ?? null;
   if (serialized.length <= MAX_MODEL_RESULT_CHARS) return cloned;
   return {
     truncated: true,
@@ -137,6 +160,10 @@ export function persistableParts(parts = []) {
 export function summarizeToolCall(call) {
   const args = call?.args || {};
   if (call?.name === "send_sticker") return `Sticker ${String(args.sticker_id || args.stickerId || "")}`.trim();
+  if (call?.name === "generate_image") return `Generar imagen`;
+  if (call?.name === "execute_python") return `Ejecutar Python`;
+  if (call?.name === "sandbox_files") return `Archivos (${String(args.action || "list")}) ${String(args.path || "/mnt/data")}`;
+  if (call?.name === "inspect_generated_document") return `Inspeccionar ${String(args.path || "documento")}`;
   if (call?.name === "list_directory") return `Listar ${String(args.path || ".")}`;
   if (call?.name === "read_text_file") return `Leer ${String(args.path || "archivo")}`;
   if (call?.name === "write_text_file") return `Escribir ${String(args.path || "archivo")}`;

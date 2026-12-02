@@ -32,7 +32,7 @@ try {
       fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif",
       fontSize: "13px"
     },
-    securityLevel: "loose"
+    securityLevel: "strict"
   });
 } catch (e) {
   console.warn("[DIL/Mermaid] No se pudo inicializar Mermaid:", e);
@@ -99,34 +99,332 @@ export function renderLucideIcon(iconName = "", { size = 18, strokeWidth = 2, cl
   return `<svg class="${className}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${innerSvg}</svg>`;
 }
 
+const SAFE_MATH_PROPS = Object.freeze({
+  E: Math.E, LN2: Math.LN2, LN10: Math.LN10, LOG2E: Math.LOG2E, LOG10E: Math.LOG10E,
+  PI: Math.PI, SQRT1_2: Math.SQRT1_2, SQRT2: Math.SQRT2,
+  abs: Math.abs, acos: Math.acos, acosh: Math.acosh, asin: Math.asin, asinh: Math.asinh,
+  atan: Math.atan, atan2: Math.atan2, atanh: Math.atanh, cbrt: Math.cbrt, ceil: Math.ceil,
+  cos: Math.cos, cosh: Math.cosh, exp: Math.exp, expm1: Math.expm1, floor: Math.floor,
+  hypot: Math.hypot, log: Math.log, log10: Math.log10, log2: Math.log2, max: Math.max,
+  min: Math.min, pow: Math.pow, round: Math.round, sign: Math.sign, sin: Math.sin,
+  sinh: Math.sinh, sqrt: Math.sqrt, tan: Math.tan, tanh: Math.tanh, trunc: Math.trunc
+});
+
+const SAFE_GLOBAL_CALLS = Object.freeze({
+  Number: (v) => Number(v),
+  String: (v) => String(v),
+  Boolean: (v) => Boolean(v),
+  parseInt: (v, r) => Number.parseInt(v, r),
+  parseFloat: (v) => Number.parseFloat(v),
+  Math: SAFE_MATH_PROPS
+});
+
+const BLOCKED_PROP_KEYS = new Set(["constructor", "__proto__", "prototype", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"]);
+
+function tokenizeSafeExpr(input) {
+  const tokens = [];
+  let i = 0;
+  const n = input.length;
+  while (i < n) {
+    const ch = input[i];
+    if (/\s/.test(ch)) { i++; continue; }
+    // Numbers (int, float, scientific)
+    if (/\d/.test(ch) || (ch === "." && i + 1 < n && /\d/.test(input[i + 1]))) {
+      const m = input.slice(i).match(/^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/);
+      if (!m) throw new Error("Invalid number");
+      tokens.push({ type: "number", value: Number(m[0]) });
+      i += m[0].length;
+      continue;
+    }
+    // Strings
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      i++;
+      let str = "";
+      while (i < n && input[i] !== quote) {
+        if (input[i] === "\\" && i + 1 < n) {
+          i++;
+          const esc = input[i];
+          if (esc === "n") str += "\n";
+          else if (esc === "t") str += "\t";
+          else str += esc;
+        } else {
+          str += input[i];
+        }
+        i++;
+      }
+      if (i >= n) throw new Error("Unterminated string");
+      i++;
+      tokens.push({ type: "string", value: str });
+      continue;
+    }
+    // Identifiers
+    if (/[a-zA-Z_$]/.test(ch)) {
+      const m = input.slice(i).match(/^[a-zA-Z_$][a-zA-Z0-9_$]*/);
+      tokens.push({ type: "ident", value: m[0] });
+      i += m[0].length;
+      continue;
+    }
+    // Multi-char operators
+    const three = input.slice(i, i + 3);
+    if (three === "===" || three === "!==") {
+      tokens.push({ type: "op", value: three });
+      i += 3;
+      continue;
+    }
+    const two = input.slice(i, i + 2);
+    if (["**", "<=", ">=", "==", "!=", "&&", "||"].includes(two)) {
+      tokens.push({ type: "op", value: two });
+      i += 2;
+      continue;
+    }
+    if ("+-*/%<>!?:().,".includes(ch)) {
+      tokens.push({ type: ch === "(" || ch === ")" || ch === "," || ch === "." || ch === "?" || ch === ":" ? ch : "op", value: ch });
+      i++;
+      continue;
+    }
+    throw new Error(`Unexpected token: ${ch}`);
+  }
+  tokens.push({ type: "eof", value: "" });
+  return tokens;
+}
+
+function evalAstExpr(tokens, scope) {
+  let pos = 0;
+  let depth = 0;
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+  const matchOp = (...ops) => {
+    const t = peek();
+    if (t.type === "op" && ops.includes(t.value)) { pos++; return t.value; }
+    return null;
+  };
+  const guardDepth = () => {
+    if (++depth > 64) throw new Error("Expression too deep");
+  };
+
+  function parseTernary() {
+    guardDepth();
+    const cond = parseOr();
+    if (peek().type === "?") {
+      consume();
+      const whenTrue = parseTernary();
+      if (peek().type !== ":") throw new Error("Expected :");
+      consume();
+      const whenFalse = parseTernary();
+      return cond ? whenTrue : whenFalse;
+    }
+    return cond;
+  }
+
+  function parseOr() {
+    let left = parseAnd();
+    while (matchOp("||")) {
+      const right = parseAnd();
+      left = left || right;
+    }
+    return left;
+  }
+
+  function parseAnd() {
+    let left = parseEquality();
+    while (matchOp("&&")) {
+      const right = parseEquality();
+      left = left && right;
+    }
+    return left;
+  }
+
+  function parseEquality() {
+    let left = parseComparison();
+    let op;
+    while ((op = matchOp("===", "!==", "==", "!="))) {
+      const right = parseComparison();
+      if (op === "===") left = left === right;
+      else if (op === "!==") left = left !== right;
+      else if (op === "==") left = left == right;
+      else left = left != right;
+    }
+    return left;
+  }
+
+  function parseComparison() {
+    let left = parseAdditive();
+    let op;
+    while ((op = matchOp("<", "<=", ">", ">="))) {
+      const right = parseAdditive();
+      if (op === "<") left = left < right;
+      else if (op === "<=") left = left <= right;
+      else if (op === ">") left = left > right;
+      else left = left >= right;
+    }
+    return left;
+  }
+
+  function parseAdditive() {
+    let left = parseMultiplicative();
+    let op;
+    while ((op = matchOp("+", "-"))) {
+      const right = parseMultiplicative();
+      left = op === "+" ? left + right : left - right;
+    }
+    return left;
+  }
+
+  function parseMultiplicative() {
+    let left = parseExponent();
+    let op;
+    while ((op = matchOp("*", "/", "%"))) {
+      const right = parseExponent();
+      if (op === "*") left = left * right;
+      else if (op === "/") left = left / right;
+      else left = left % right;
+    }
+    return left;
+  }
+
+  function parseExponent() {
+    const base = parseUnary();
+    if (matchOp("**")) {
+      return Math.pow(base, parseExponent());
+    }
+    return base;
+  }
+
+  function parseUnary() {
+    const op = matchOp("+", "-", "!");
+    if (op === "+") return +parseUnary();
+    if (op === "-") return -parseUnary();
+    if (op === "!") return !parseUnary();
+    return parsePostfix();
+  }
+
+  function callSafeMethod(target, methodName, args) {
+    if (typeof target === "number") {
+      if (methodName === "toFixed") {
+        const digits = args.length ? Math.min(20, Math.max(0, Math.trunc(Number(args[0]) || 0))) : 0;
+        return target.toFixed(digits);
+      }
+      if (methodName === "toPrecision") {
+        if (!args.length) return target.toPrecision();
+        const p = Math.min(21, Math.max(1, Math.trunc(Number(args[0]) || 1)));
+        return target.toPrecision(p);
+      }
+      if (methodName === "toExponential") {
+        return args.length ? target.toExponential(Math.min(20, Math.max(0, Math.trunc(Number(args[0]) || 0)))) : target.toExponential();
+      }
+      if (methodName === "toLocaleString") return target.toLocaleString("es-ES");
+      if (methodName === "toString") return target.toString();
+    }
+    if (typeof target === "string") {
+      if (methodName === "trim") return target.trim();
+      if (methodName === "toUpperCase") return target.toUpperCase();
+      if (methodName === "toLowerCase") return target.toLowerCase();
+      if (methodName === "slice") return target.slice(args[0], args[1]);
+      if (methodName === "toString") return target;
+    }
+    throw new Error(`Unsupported method: ${methodName}`);
+  }
+
+  function parsePostfix() {
+    let val = parsePrimary();
+    let parentObj = null;
+    let memberKey = null;
+
+    while (true) {
+      if (peek().type === ".") {
+        consume();
+        const propTok = consume();
+        if (propTok.type !== "ident" || BLOCKED_PROP_KEYS.has(propTok.value)) {
+          throw new Error("Blocked property");
+        }
+        parentObj = val;
+        memberKey = propTok.value;
+        if (val === null || val === undefined) {
+          throw new Error("Null member access");
+        }
+        if (typeof val === "object" && Object.prototype.hasOwnProperty.call(val, memberKey)) {
+          val = val[memberKey];
+        } else if (typeof val === "string" && memberKey === "length") {
+          val = val.length;
+        } else if ((typeof val === "number" || typeof val === "string") && peek().type === "(") {
+          // Bound safe method on primitive, resolved at call below
+          val = null;
+        } else {
+          throw new Error("Disallowed property access");
+        }
+        continue;
+      }
+      if (peek().type === "(") {
+        consume();
+        const args = [];
+        if (peek().type !== ")") {
+          while (true) {
+            args.push(parseTernary());
+            if (peek().type === ",") { consume(); continue; }
+            break;
+          }
+        }
+        if (peek().type !== ")") throw new Error("Expected )");
+        consume();
+
+        if (memberKey !== null && (typeof parentObj === "number" || typeof parentObj === "string")) {
+          val = callSafeMethod(parentObj, memberKey, args);
+        } else if (typeof val === "function" && (parentObj === SAFE_MATH_PROPS || Object.values(SAFE_GLOBAL_CALLS).includes(val))) {
+          val = val.apply(parentObj, args);
+        } else {
+          throw new Error("Disallowed call");
+        }
+        parentObj = null;
+        memberKey = null;
+        continue;
+      }
+      break;
+    }
+    return val;
+  }
+
+  function parsePrimary() {
+    const t = peek();
+    if (t.type === "number" || t.type === "string") { consume(); return t.value; }
+    if (t.type === "ident") {
+      consume();
+      if (t.value === "true") return true;
+      if (t.value === "false") return false;
+      if (t.value === "null") return null;
+      if (t.value === "undefined") return undefined;
+      if (BLOCKED_PROP_KEYS.has(t.value)) throw new Error("Blocked identifier");
+      if (scope && Object.prototype.hasOwnProperty.call(scope, t.value)) return scope[t.value];
+      if (Object.prototype.hasOwnProperty.call(SAFE_GLOBAL_CALLS, t.value)) return SAFE_GLOBAL_CALLS[t.value];
+      throw new Error(`Unknown identifier: ${t.value}`);
+    }
+    if (t.type === "(") {
+      consume();
+      const expr = parseTernary();
+      if (peek().type !== ")") throw new Error("Expected )");
+      consume();
+      return expr;
+    }
+    throw new Error("Invalid expression");
+  }
+
+  const res = parseTernary();
+  if (peek().type !== "eof") throw new Error("Trailing tokens");
+  return res;
+}
+
 /**
- * Safely evaluates mathematical and string expressions without access to global/DOM APIs.
+ * Safely evaluates mathematical and string expressions without eval/Function or access to global/DOM APIs.
  * Returns raw typed value (e.g. Number, Boolean, String).
  */
 export function evaluateSafeRaw(expr = "", scope = {}) {
   if (!expr || typeof expr !== "string") return undefined;
   const trimmed = expr.trim();
-  if (!trimmed) return undefined;
-
-  // Strictly block keywords that could escape or perform malicious actions
-  if (/(?:^|[^a-zA-Z0-9_$])(?:window|document|global|globalThis|process|fetch|eval|Function|localStorage|indexedDB|sessionStorage|location|XMLHttpRequest|constructor|__proto__|prototype)(?:[^a-zA-Z0-9_$]|$)/i.test(trimmed)) {
-    return undefined;
-  }
+  if (!trimmed || trimmed.length > 512) return undefined;
 
   try {
-    const mathHelpers = {
-      Math,
-      Number,
-      String,
-      Boolean,
-      parseInt,
-      parseFloat
-    };
-    const combinedScope = { ...mathHelpers, ...scope };
-    const keys = Object.keys(combinedScope);
-    const values = Object.values(combinedScope);
-    const fn = new Function(...keys, `"use strict"; return (${trimmed});`);
-    const result = fn(...values);
+    const tokens = tokenizeSafeExpr(trimmed);
+    const result = evalAstExpr(tokens, scope && typeof scope === "object" ? scope : {});
     if (typeof result === "number" && !Number.isInteger(result) && Number.isFinite(result)) {
       return Number(result.toFixed(8));
     }
@@ -659,8 +957,15 @@ export function preprocessDIL(rawText = "") {
   text = text.replace(/<\/table-section>/gi, "</thead>");
   text = text.replace(/<table-row>/gi, "<tr>");
   text = text.replace(/<\/table-row>/gi, "</tr>");
-  text = text.replace(/<table-cell\b([^>]*)>([\s\S]*?)<\/table-cell>/gi, (_, attrs, content) => {
-    return `<td ${attrs}>${content}</td>`;
+  text = text.replace(/<table-cell\b([^>]*)>([\s\S]*?)<\/table-cell>/gi, (_, rawAttrs, content) => {
+    const allowedAttrs = [];
+    const colspanM = rawAttrs.match(/\bcolspan\s*=\s*["']?(\d{1,3})["']?/i);
+    const rowspanM = rawAttrs.match(/\browspan\s*=\s*["']?(\d{1,3})["']?/i);
+    const alignM = rawAttrs.match(/\balign\s*=\s*["'](left|center|right|justify)["']/i);
+    if (colspanM) allowedAttrs.push(`colspan="${colspanM[1]}"`);
+    if (rowspanM) allowedAttrs.push(`rowspan="${rowspanM[1]}"`);
+    if (alignM) allowedAttrs.push(`align="${alignM[1]}"`);
+    return `<td${allowedAttrs.length ? ` ${allowedAttrs.join(" ")}` : ""}>${content}</td>`;
   });
 
   // 12. Preprocess <AsyncImage query="..." /> and <AsyncImageGroup ... />
@@ -668,13 +973,14 @@ export function preprocessDIL(rawText = "") {
     const qM = attrs.match(/query=["']([^"']+)["']/i);
     const arM = attrs.match(/aspectRatio=["']([^"']+)["']/i);
     const query = qM ? qM[1] : "Imagen de referencia";
-    const aspect = arM ? arM[1] : "16:9";
-    return `\n<div class="dil-async-image-card" data-query="${escapeHtml(query)}" data-aspect-ratio="${aspect}">
+    const rawAspect = arM ? arM[1].trim() : "16:9";
+    const safeAspect = /^\d{1,3}(?::|\/)\d{1,3}$/.test(rawAspect) ? rawAspect : "16:9";
+    return `\n<div class="dil-async-image-card" data-query="${escapeHtml(query)}" data-aspect-ratio="${safeAspect}">
       <div class="dil-async-image-header">
         <span class="dil-async-badge">REFERENCIA VISUAL</span>
         <span class="dil-async-query">${escapeHtml(query)}</span>
       </div>
-      <div class="dil-async-placeholder" style="aspect-ratio: ${aspect.replace(":", "/")};">
+      <div class="dil-async-placeholder" style="aspect-ratio: ${safeAspect.replace(":", "/")};">
         <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
         <span>${escapeHtml(query)}</span>
       </div>
@@ -720,6 +1026,16 @@ export async function hydrateDILMessage(containerEl, { states = [], derivations 
   if (mermaidNodes.length > 0) {
     try {
       await mermaid.run({ nodes: mermaidNodes });
+      mermaidNodes.forEach(node => {
+        node.querySelectorAll("script, iframe, object, embed, foreignObject a[href^='javascript:' i]").forEach(el => el.remove());
+        node.querySelectorAll("*").forEach(el => {
+          for (const attr of [...el.attributes]) {
+            if (attr.name.toLowerCase().startsWith("on")) {
+              el.removeAttribute(attr.name);
+            }
+          }
+        });
+      });
     } catch (err) {
       console.warn("[DIL/Mermaid] Error renderizando diagrama:", err);
       mermaidNodes.forEach(node => {

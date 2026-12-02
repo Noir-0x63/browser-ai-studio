@@ -204,6 +204,22 @@ console.log("Starting opencode-provider tests...");
 
   assert.equal(receivedThought, "Planificando respuesta... Verificando casos borde.");
   assert.equal(receivedContent, "Respuesta final.");
+
+  // Split <think> boundary across chunks + delta.reasoning fallback
+  let splitContent = "";
+  let splitThought = "";
+  const splitProc = createOpenAiStreamProcessor({
+    onContent: c => { splitContent += c; },
+    onThought: t => { splitThought += t; }
+  });
+  splitProc.processLine('data: {"choices":[{"delta":{"content":"Hola <thi"}}]}');
+  splitProc.processLine('data: {"choices":[{"delta":{"content":"nk>pensando"}}]}');
+  splitProc.processLine('data: {"choices":[{"delta":{"content":"</thi"}}]}');
+  splitProc.processLine('data: {"choices":[{"delta":{"content":"nk> mundo"}}]}');
+  splitProc.processLine('data: {"choices":[{"delta":{"reasoning":" extra"}}]}');
+  splitProc.flush();
+  assert.equal(splitContent, "Hola  mundo");
+  assert.equal(splitThought, "pensando extra");
 }
 
 // 6. OPENCODE_MODEL_SPECS verification
@@ -218,6 +234,50 @@ console.log("Starting opencode-provider tests...");
     assert.ok(OPENCODE_MODEL_SPECS["kimi-k1.5"]);
     assert.ok(OPENCODE_MODEL_SPECS["minimax-01"]);
   });
+}
+
+// 7. Regression tests: schema property named "type", chunk.error propagation, non-streaming tool_calls index
+{
+  const normalizedSchema = normalizeJsonSchemaForOpenAi({
+    type: "OBJECT",
+    properties: {
+      type: { type: "STRING", enum: ["a", "b"] },
+      nested: {
+        type: "ARRAY",
+        items: { type: "NUMBER" }
+      }
+    },
+    required: ["type"]
+  });
+  assert.equal(normalizedSchema.type, "object");
+  assert.equal(normalizedSchema.properties.type.type, "string");
+  assert.deepEqual(normalizedSchema.properties.type.enum, ["a", "b"]);
+  assert.equal(normalizedSchema.properties.nested.type, "array");
+  assert.equal(normalizedSchema.properties.nested.items.type, "number");
+
+  const errProc = createOpenAiStreamProcessor({});
+  assert.throws(
+    () => errProc.processLine('data: {"error":{"message":"Quota exceeded"}}'),
+    /Quota exceeded/
+  );
+
+  const collectedCalls = [];
+  const msgProc = createOpenAiStreamProcessor({
+    onToolCall: tc => collectedCalls.push(tc)
+  });
+  msgProc.processPayload({
+    choices: [{
+      message: {
+        tool_calls: [
+          { id: "c1", type: "function", function: { name: "execute_python", arguments: "{}" } },
+          { id: "c2", type: "function", function: { name: "manage_files", arguments: "{}" } }
+        ]
+      }
+    }]
+  });
+  assert.equal(collectedCalls.length, 2);
+  assert.equal(collectedCalls[0].index, 0);
+  assert.equal(collectedCalls[1].index, 1);
 }
 
 console.log("opencode-provider: ok");

@@ -147,11 +147,15 @@ function referenceCatalogLine(reference) {
 export function matchReferencesByScene({ sceneDescription = "", references = [], alreadyIncluded = [] } = {}) {
   const scene = String(sceneDescription || "").toLowerCase();
   const includedIds = new Set((alreadyIncluded || []).map(reference => normalizeImageReference(reference).id));
+  const escapeRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return (references || [])
     .map(normalizeImageReference)
     .filter(reference => {
       if (!reference.id || !reference.attachmentId || includedIds.has(reference.id)) return false;
-      return reference.name && scene.includes(reference.name.toLowerCase());
+      const cleanName = String(reference.name || "").trim().toLowerCase();
+      if (!cleanName) return false;
+      const pattern = new RegExp(`(?:^|[^\\p{L}\\p{N}_])${escapeRx(cleanName)}(?:$|[^\\p{L}\\p{N}_])`, "iu");
+      return pattern.test(scene);
     })
     .slice(0, 4);
 }

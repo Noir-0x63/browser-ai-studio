@@ -203,4 +203,21 @@ Y ahora aplicamos un cambio:
   assert.equal(rolledBack.currentCode, "<h1>Version 1</h1>");
 }
 
+// 11. applySearchReplacePatch edge cases (literal $&, $1, $$ and empty SEARCH rejection)
+{
+  const dollarSource = "const price = 10;\nconsole.log(price);";
+  const dollarRes = applySearchReplacePatch(
+    dollarSource,
+    `<<<<<<< SEARCH\nconst price = 10;\n=======\nconst price = "$& $1 $$";\n>>>>>>> REPLACE`
+  );
+  assert.equal(dollarRes.success, true);
+  assert.equal(dollarRes.updatedCode, "const price = \"$& $1 $$\";\nconsole.log(price);");
+
+  const emptySearchRes = applySearchReplacePatch(
+    dollarSource,
+    `<<<<<<< SEARCH\n\n=======\nfoo\n>>>>>>> REPLACE`
+  );
+  assert.equal(emptySearchRes.success, false);
+}
+
 console.log("artifact-engine: ok");

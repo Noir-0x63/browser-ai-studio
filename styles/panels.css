@@ -4,7 +4,7 @@
       inset: 0;
       background: rgba(0, 0, 0, 0.65);
       backdrop-filter: blur(4px);
-      z-index: 50;
+      z-index: 1100;
       display: none;
       align-items: center;
       justify-content: center;
@@ -626,8 +626,8 @@
     .app-toast {
       position: fixed;
       left: 50%;
-      bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-      transform: translate(-50%, 18px);
+      top: calc(16px + env(safe-area-inset-top, 0px));
+      transform: translate(-50%, -14px);
       z-index: 3000;
       max-width: min(92vw, 460px);
       padding: 10px 14px;
@@ -1570,15 +1570,10 @@
       color: #888898;
       font-size: 11px;
       font-weight: 500;
-      border-radius: 4px;
-      cursor: pointer;
-      transition: all 0.12s ease;
-      white-space: nowrap;
-    }
-      font-weight: 500;
       border-radius: 5px;
       cursor: pointer;
       transition: all 0.12s ease;
+      white-space: nowrap;
     }
 
     .canvas-tab:hover {

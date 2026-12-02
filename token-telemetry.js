@@ -41,6 +41,7 @@ export function emptyUsage() {
 }
 
 export function normalizeUsage(usage = {}, provider = "google-gemini") {
+  const providerName = typeof provider === "object" ? String(provider?.provider || "google-gemini") : String(provider || "google-gemini");
   if (!usage || typeof usage !== "object") return emptyUsage();
   if (typeof usage.exact === "boolean" && typeof usage.source === "string" &&
       Object.prototype.hasOwnProperty.call(usage, "inputTokens")) {
@@ -110,27 +111,43 @@ export function normalizeUsage(usage = {}, provider = "google-gemini") {
     usage.totalTokens,
     usage.total_tokens
   );
-  const isOpenAI = /^openai/i.test(provider);
+  const isOpenAI = /^(?:openai|opencode)/i.test(providerName);
   const derivedTotal = inputTokens + toolUseInputTokens + outputTokens + (isOpenAI ? 0 : reasoningTokens);
   const hasProviderCount = [
     "promptTokenCount", "prompt_token_count", "input_tokens", "inputTokens",
     "totalTokenCount", "total_token_count", "total_tokens", "totalTokens"
   ].some(key => Object.prototype.hasOwnProperty.call(usage, key));
 
-  return {
-    inputTokens,
-    outputTokens,
-    reasoningTokens,
-    cachedTokens,
-    cacheWriteTokens,
-    toolUseInputTokens,
-    totalTokens: reportedTotal || derivedTotal,
-    inputByModality: normalizeModalityDetails(usage.promptTokensDetails || usage.prompt_tokens_details || usage.inputTokensDetails?.byModality),
-    outputByModality: normalizeModalityDetails(usage.candidatesTokensDetails || usage.candidates_tokens_details || usage.outputTokensDetails?.byModality),
-    cacheByModality: normalizeModalityDetails(usage.cacheTokensDetails || usage.cache_tokens_details),
-    exact: hasProviderCount,
-    source: hasProviderCount ? "provider" : "unavailable"
-  };
+  const normalized = usage && usage.exact === false
+    ? {
+      inputTokens,
+      outputTokens,
+      reasoningTokens,
+      cachedTokens,
+      cacheWriteTokens,
+      toolUseInputTokens,
+      totalTokens: reportedTotal || derivedTotal,
+      inputByModality: normalizeModalityDetails(usage.promptTokensDetails || usage.prompt_tokens_details || usage.inputTokensDetails?.byModality),
+      outputByModality: normalizeModalityDetails(usage.candidatesTokensDetails || usage.candidates_tokens_details || usage.outputTokensDetails?.byModality),
+      cacheByModality: normalizeModalityDetails(usage.cacheTokensDetails || usage.cache_tokens_details),
+      exact: false,
+      source: String(usage.source || "estimated")
+    }
+    : {
+      inputTokens,
+      outputTokens,
+      reasoningTokens,
+      cachedTokens,
+      cacheWriteTokens,
+      toolUseInputTokens,
+      totalTokens: reportedTotal || derivedTotal,
+      inputByModality: normalizeModalityDetails(usage.promptTokensDetails || usage.prompt_tokens_details || usage.inputTokensDetails?.byModality),
+      outputByModality: normalizeModalityDetails(usage.candidatesTokensDetails || usage.candidates_tokens_details || usage.outputTokensDetails?.byModality),
+      cacheByModality: normalizeModalityDetails(usage.cacheTokensDetails || usage.cache_tokens_details),
+      exact: hasProviderCount,
+      source: hasProviderCount ? "provider" : "unavailable"
+    };
+  return normalized;
 }
 
 export function normalizePreflight(count = {}) {
@@ -233,9 +250,10 @@ export function recalculateEnvelope(envelope) {
   return envelope;
 }
 
-export function completeRequestRecord(record, { usage, finishReason, blockReason, error, completedAt, durationMs, status } = {}) {
+export function completeRequestRecord(record, { usage, provider, finishReason, blockReason, error, completedAt, durationMs, status } = {}) {
   if (!record) return record;
-  record.usage = normalizeUsage(usage);
+  if (provider) record.provider = String(provider);
+  record.usage = normalizeUsage(usage, provider || record.provider || "google-gemini");
   record.finishReason = String(finishReason || "");
   record.blockReason = String(blockReason || "");
   record.error = String(error || "");
@@ -246,7 +264,7 @@ export function completeRequestRecord(record, { usage, finishReason, blockReason
 }
 
 export function getRequestContext(request, modelLimits = {}) {
-  const usage = normalizeUsage(request?.usage);
+  const usage = normalizeUsage(request?.usage, request?.provider || "google-gemini");
   const preflight = normalizePreflight(request?.preflight);
   const inputTokens = usage.exact
     ? usage.inputTokens + usage.toolUseInputTokens
@@ -352,7 +370,7 @@ export function cacheHitRate(usage = {}) {
 }
 
 export function outputTokensPerSecond(request = {}) {
-  const usage = normalizeUsage(request.usage);
+  const usage = normalizeUsage(request.usage, request?.provider || "google-gemini");
   const seconds = Math.max(0, Number(request.durationMs) || 0) / 1000;
   return seconds > 0 ? usage.outputTokens / seconds : 0;
 }

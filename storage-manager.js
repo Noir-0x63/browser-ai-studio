@@ -20,7 +20,7 @@
 
     const StorageManager = {
       dbName: "StudioAI_DB",
-      dbVersion: 4,
+      dbVersion: 5,
       db: null,
       writeQueues: new Map(),
       persistenceGranted: false,
@@ -84,6 +84,12 @@
             if (!db.objectStoreNames.contains("meta")) {
               db.createObjectStore("meta", { keyPath: "key" });
             }
+            if (!db.objectStoreNames.contains("generatedFiles")) {
+              const generatedFiles = db.createObjectStore("generatedFiles", { keyPath: "fileId" });
+              generatedFiles.createIndex("chatId", "chatId", { unique: false });
+              generatedFiles.createIndex("messageId", "messageId", { unique: false });
+              generatedFiles.createIndex("createdAt", "createdAt", { unique: false });
+            }
             // Memory V2 and stickers are additive stores. Existing conversation,
             // attachment and revision records are intentionally never rewritten here.
             installMemoryStores(db);
@@ -112,12 +118,16 @@
 
       async migrateFromLocalStorage() {
         if (!this.db) return;
+        const toTime = (val) => {
+          const ts = new Date(val || 0).getTime();
+          return Number.isFinite(ts) ? ts : 0;
+        };
         const localChats = parseConversationsSafely(localStorage.getItem("agy_conversations"));
         for (const localChat of localChats) {
           const stored = await this.getConversation(localChat.id, true);
-          const localDate = new Date(localChat.updatedAt || localChat.createdAt || 0).getTime();
-          const storedDate = new Date(stored?.updatedAt || stored?.createdAt || 0).getTime();
-          if (!stored || localDate > storedDate || (localChat.messages?.length || 0) > (stored.messages?.length || 0)) {
+          const localDate = toTime(localChat.updatedAt || localChat.createdAt);
+          const storedDate = toTime(stored?.updatedAt || stored?.createdAt);
+          if (!stored || localDate > storedDate) {
             if (!localChat.updatedAt) localChat.updatedAt = localChat.createdAt || new Date().toISOString();
             await this.saveConversation(localChat, { history: Boolean(stored), preserveTimestamp: true });
           }
@@ -165,22 +175,24 @@
         return this.getAllConversations(includeDeleted).then(list => list.length);
       },
 
-      saveConversation(chat, { history = true, preserveTimestamp = false } = {}) {
-        if (!chat?.id) return Promise.resolve(false);
-        if (!preserveTimestamp) chat.updatedAt = new Date().toISOString();
-        chat.revision = Math.max(1, Number(chat.revision || 0) + (preserveTimestamp ? 0 : 1));
-        const payload = this.clone(chat);
-
-        if (!this.db) return Promise.resolve(false);
-        return this.enqueue(`chat:${chat.id}`, () => new Promise((resolve) => {
+      _putConversationInQueue(chat, { history = true, preserveTimestamp = false } = {}) {
+        return new Promise((resolve) => {
           try {
+            const payload = this.clone(chat);
             const stores = history ? ["conversations", "revisions"] : ["conversations"];
             const tx = this.db.transaction(stores, "readwrite", { durability: "strict" });
             const conversations = tx.objectStore("conversations");
             const existingRequest = conversations.get(payload.id);
+            let nextUpdatedAt = preserveTimestamp ? (payload.updatedAt || new Date().toISOString()) : new Date().toISOString();
+            let nextRevision = Math.max(1, Number(payload.revision || 0) + (preserveTimestamp ? 0 : 1));
 
             existingRequest.onsuccess = () => {
               const existing = existingRequest.result;
+              if (!preserveTimestamp && existing) {
+                nextRevision = Math.max(nextRevision, Number(existing.revision || 0) + 1);
+              }
+              payload.updatedAt = nextUpdatedAt;
+              payload.revision = nextRevision;
               if (history && existing) {
                 tx.objectStore("revisions").put({
                   revisionId: `rev_${payload.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -191,8 +203,14 @@
               }
               conversations.put(payload);
             };
-            existingRequest.onerror = () => conversations.put(payload);
+            existingRequest.onerror = () => {
+              payload.updatedAt = nextUpdatedAt;
+              payload.revision = nextRevision;
+              conversations.put(payload);
+            };
             tx.oncomplete = () => {
+              chat.updatedAt = nextUpdatedAt;
+              chat.revision = nextRevision;
               if (history) this.pruneRevisions(payload.id).catch(() => {});
               resolve(true);
             };
@@ -205,22 +223,31 @@
             console.error("[Storage] No se pudo iniciar la escritura:", error);
             resolve(false);
           }
-        }));
+        });
+      },
+
+      saveConversation(chat, options = {}) {
+        if (!chat?.id || !this.db) return Promise.resolve(false);
+        return this.enqueue(`chat:${chat.id}`, () => this._putConversationInQueue(chat, options));
       },
 
       pruneRevisions(chatId, keep = 24) {
-        return new Promise((resolve) => {
-          if (!this.db) return resolve();
-          const tx = this.db.transaction("revisions", "readwrite");
-          const index = tx.objectStore("revisions").index("chatId");
-          const request = index.getAll(IDBKeyRange.only(chatId));
-          request.onsuccess = () => {
-            const revisions = request.result.sort((a, b) => new Date(b.savedAt) - new Date(a.savedAt));
-            for (const revision of revisions.slice(keep)) tx.objectStore("revisions").delete(revision.revisionId);
-          };
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => resolve();
-        });
+        if (!this.db || !chatId) return Promise.resolve();
+        return this.enqueue(`chat:${chatId}`, () => new Promise((resolve) => {
+          try {
+            const tx = this.db.transaction("revisions", "readwrite");
+            const index = tx.objectStore("revisions").index("chatId");
+            const request = index.getAll(IDBKeyRange.only(chatId));
+            request.onsuccess = () => {
+              const revisions = request.result.sort((a, b) => new Date(b.savedAt) - new Date(a.savedAt));
+              for (const revision of revisions.slice(keep)) tx.objectStore("revisions").delete(revision.revisionId);
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          } catch {
+            resolve();
+          }
+        }));
       },
 
       getLatestRevision(chatId) {
@@ -246,35 +273,48 @@
 
       saveRevisionRecord(revision) {
         if (!this.db || !revision?.revisionId || !revision?.chatId || !revision?.chat) return Promise.resolve(false);
-        return new Promise((resolve) => {
-          const tx = this.db.transaction("revisions", "readwrite");
-          tx.objectStore("revisions").put(revision);
-          tx.oncomplete = () => resolve(true);
-          tx.onerror = () => resolve(false);
+        return this.enqueue(`chat:${revision.chatId}`, () => new Promise((resolve) => {
+          try {
+            const tx = this.db.transaction("revisions", "readwrite");
+            tx.objectStore("revisions").put(revision);
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+          } catch {
+            resolve(false);
+          }
+        }));
+      },
+
+      restoreLatestRevision(chatId) {
+        if (!chatId || !this.db) return Promise.resolve(false);
+        return this.enqueue(`chat:${chatId}`, async () => {
+          const revision = await this.getLatestRevision(chatId);
+          if (!revision?.chat) return false;
+          const restored = this.clone(revision.chat);
+          delete restored.deletedAt;
+          restored.updatedAt = new Date().toISOString();
+          return this._putConversationInQueue(restored, { history: true });
         });
       },
 
-      async restoreLatestRevision(chatId) {
-        const revision = await this.getLatestRevision(chatId);
-        if (!revision?.chat) return false;
-        const restored = this.clone(revision.chat);
-        delete restored.deletedAt;
-        restored.updatedAt = new Date().toISOString();
-        return this.saveConversation(restored, { history: true });
+      deleteConversation(id) {
+        if (!id || !this.db) return Promise.resolve(false);
+        return this.enqueue(`chat:${id}`, async () => {
+          const chat = await this.getConversation(id, true);
+          if (!chat) return false;
+          chat.deletedAt = new Date().toISOString();
+          return this._putConversationInQueue(chat, { history: true });
+        });
       },
 
-      async deleteConversation(id) {
-        const chat = await this.getConversation(id, true);
-        if (!chat) return false;
-        chat.deletedAt = new Date().toISOString();
-        return this.saveConversation(chat, { history: true });
-      },
-
-      async restoreConversation(id) {
-        const chat = await this.getConversation(id, true);
-        if (!chat) return false;
-        delete chat.deletedAt;
-        return this.saveConversation(chat, { history: true });
+      restoreConversation(id) {
+        if (!id || !this.db) return Promise.resolve(false);
+        return this.enqueue(`chat:${id}`, async () => {
+          const chat = await this.getConversation(id, true);
+          if (!chat) return false;
+          delete chat.deletedAt;
+          return this._putConversationInQueue(chat, { history: true });
+        });
       },
 
       async clearAllConversations() {
@@ -290,7 +330,7 @@
 
       saveAttachment(record) {
         if (!record?.id || !record?.blob || !this.db) return Promise.resolve(false);
-        return this.enqueue(`attachment:${record.id}`, () => new Promise((resolve) => {
+        return this.enqueue("attachments:write", () => new Promise((resolve) => {
           try {
             const tx = this.db.transaction("attachments", "readwrite", { durability: "strict" });
             tx.objectStore("attachments").put(record);
@@ -332,35 +372,150 @@
 
       linkAttachments(ids, messageId) {
         if (!this.db || !ids?.length) return Promise.resolve(true);
-        return new Promise((resolve) => {
-          const tx = this.db.transaction("attachments", "readwrite", { durability: "strict" });
-          const store = tx.objectStore("attachments");
-          for (const id of ids) {
-            const request = store.get(id);
-            request.onsuccess = () => {
-              if (!request.result) return;
-              request.result.messageId = messageId;
-              store.put(request.result);
-            };
+        return this.enqueue("attachments:write", () => new Promise((resolve) => {
+          try {
+            const tx = this.db.transaction("attachments", "readwrite", { durability: "strict" });
+            const store = tx.objectStore("attachments");
+            for (const id of ids) {
+              const request = store.get(id);
+              request.onsuccess = () => {
+                if (!request.result) return;
+                request.result.messageId = messageId;
+                store.put(request.result);
+              };
+            }
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+            tx.onabort = () => resolve(false);
+          } catch {
+            resolve(false);
           }
-          tx.oncomplete = () => resolve(true);
-          tx.onerror = () => resolve(false);
-          tx.onabort = () => resolve(false);
-        });
+        }));
       },
 
       deleteDraftAttachment(id) {
+        if (!this.db || !id) return Promise.resolve(false);
+        return this.enqueue("attachments:write", () => new Promise((resolve) => {
+          try {
+            const tx = this.db.transaction("attachments", "readwrite");
+            const store = tx.objectStore("attachments");
+            const request = store.get(id);
+            request.onsuccess = () => {
+              if (request.result && !request.result.messageId) store.delete(id);
+            };
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+          } catch {
+            resolve(false);
+          }
+        }));
+      },
+
+      deleteAttachmentsByChat(chatId) {
+        if (!this.db || !chatId) return Promise.resolve(false);
+        return this.enqueue("attachments:write", () => new Promise((resolve) => {
+          try {
+            const tx = this.db.transaction("attachments", "readwrite");
+            const store = tx.objectStore("attachments");
+            const req = store.index("chatId").getAllKeys(IDBKeyRange.only(chatId));
+            req.onsuccess = () => {
+              for (const key of (req.result || [])) store.delete(key);
+            };
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+          } catch {
+            resolve(false);
+          }
+        }));
+      },
+
+      saveGeneratedFile(record) {
+        if (!record?.fileId || !record?.blob || !this.db || !this.db.objectStoreNames.contains("generatedFiles")) {
+          return Promise.resolve(false);
+        }
+        const payload = {
+          fileId: record.fileId,
+          chatId: record.chatId || "",
+          messageId: record.messageId || "",
+          name: record.name || "archivo",
+          path: record.path || "",
+          mime: record.mime || "application/octet-stream",
+          size: Number(record.size || record.blob?.size || 0),
+          createdAt: record.createdAt || new Date().toISOString(),
+          blob: record.blob
+        };
+        return this.enqueue(`generatedFiles:${payload.chatId}`, () => new Promise((resolve) => {
+          try {
+            const tx = this.db.transaction("generatedFiles", "readwrite", { durability: "strict" });
+            tx.objectStore("generatedFiles").put(payload);
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+            tx.onabort = () => resolve(false);
+          } catch (error) {
+            resolve(false);
+          }
+        }));
+      },
+
+      getGeneratedFile(fileId) {
         return new Promise((resolve) => {
-          if (!this.db || !id) return resolve(false);
-          const tx = this.db.transaction("attachments", "readwrite");
-          const store = tx.objectStore("attachments");
-          const request = store.get(id);
-          request.onsuccess = () => {
-            if (request.result && !request.result.messageId) store.delete(id);
-          };
-          tx.oncomplete = () => resolve(true);
-          tx.onerror = () => resolve(false);
+          if (!this.db || !fileId || !this.db.objectStoreNames.contains("generatedFiles")) return resolve(null);
+          try {
+            const request = this.db.transaction("generatedFiles", "readonly").objectStore("generatedFiles").get(fileId);
+            request.onsuccess = () => resolve(request.result || null);
+            request.onerror = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
         });
+      },
+
+      getGeneratedFilesByChat(chatId) {
+        return new Promise((resolve) => {
+          if (!this.db || !chatId || !this.db.objectStoreNames.contains("generatedFiles")) return resolve([]);
+          try {
+            const request = this.db.transaction("generatedFiles", "readonly").objectStore("generatedFiles").index("chatId").getAll(IDBKeyRange.only(chatId));
+            request.onsuccess = () => {
+              const rows = request.result || [];
+              rows.sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+              resolve(rows);
+            };
+            request.onerror = () => resolve([]);
+          } catch {
+            resolve([]);
+          }
+        });
+      },
+
+      getAllGeneratedFiles() {
+        return new Promise((resolve) => {
+          if (!this.db || !this.db.objectStoreNames.contains("generatedFiles")) return resolve([]);
+          try {
+            const request = this.db.transaction("generatedFiles", "readonly").objectStore("generatedFiles").getAll();
+            request.onsuccess = () => resolve(request.result || []);
+            request.onerror = () => resolve([]);
+          } catch {
+            resolve([]);
+          }
+        });
+      },
+
+      deleteGeneratedFilesByChat(chatId) {
+        if (!this.db || !chatId || !this.db.objectStoreNames.contains("generatedFiles")) return Promise.resolve(false);
+        return this.enqueue(`generatedFiles:${chatId}`, () => new Promise((resolve) => {
+          try {
+            const tx = this.db.transaction("generatedFiles", "readwrite");
+            const store = tx.objectStore("generatedFiles");
+            const req = store.index("chatId").getAllKeys(IDBKeyRange.only(chatId));
+            req.onsuccess = () => {
+              for (const key of (req.result || [])) store.delete(key);
+            };
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+          } catch {
+            resolve(false);
+          }
+        }));
       },
 
       saveSticker(record) {

@@ -149,7 +149,10 @@ export function buildCompactionTranscript(messages = [], startIndex = 0, endInde
     const stickers = stickerLines(message?.stickers);
     if (stickers) sections.push(`STICKERS ENVIADOS:\n${stickers}`);
     if (Array.isArray(message?.agentTurns) && message.agentTurns.length) {
-      sections.push(`RESULTADOS COMPACTOS DE HERRAMIENTAS:\n${clipPreservingEnds(JSON.stringify(message.agentTurns), maxToolTraceCharsPerMessage)}`);
+      const compactTurns = JSON.stringify(message.agentTurns, (key, value) => (
+        key === "data" && typeof value === "string" && value.length > 256 ? "[binary-data-omitted]" : value
+      ));
+      sections.push(`RESULTADOS COMPACTOS DE HERRAMIENTAS:\n${clipPreservingEnds(compactTurns, maxToolTraceCharsPerMessage)}`);
     }
     return sections.join("\n");
   }).join("\n\n");

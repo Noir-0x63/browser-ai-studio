@@ -1,4 +1,4 @@
-import { buildMemorySource, MEMORY_STATUSES } from "./memory-core.js";
+import { buildMemorySource, MEMORY_KINDS, MEMORY_STATUSES } from "./memory-core.js";
 
 /**
  * Memory V2 import guard.
@@ -49,6 +49,7 @@ export async function sanitizeImportedMemoryBundle(records, { getChat }) {
   // 1. Sources: recompute the canonical hash against the live message.
   const keptSources = [];
   const keptSourceIds = new Set();
+  const keptSourceMeta = new Map();
   for (const record of (records.memorySources || [])) {
     if (!record || typeof record !== "object" || !record.sourceId || !record.chatId || !record.messageId) {
       report.droppedSources++;
@@ -62,6 +63,11 @@ export async function sanitizeImportedMemoryBundle(records, { getChat }) {
       continue;
     }
     keptSourceIds.add(record.sourceId);
+    keptSourceMeta.set(record.sourceId, {
+      chatId: recomputed.chatId,
+      messageId: recomputed.messageId,
+      role: recomputed.role
+    });
     keptSources.push({
       ...recomputed,
       status: SOURCE_STATUSES.has(record.status) ? record.status : "pending",
@@ -77,8 +83,14 @@ export async function sanitizeImportedMemoryBundle(records, { getChat }) {
   //    limited to kept sources, ranking fields stripped or clamped.
   const keptAssertions = [];
   const keptAssertionIds = new Set();
+  const keptAssertionMeta = new Map();
   for (const record of (records.memoryAssertions || [])) {
     if (!record || typeof record !== "object" || !record.assertionId || !keptSourceIds.has(record.sourceId)) {
+      report.droppedAssertions++;
+      continue;
+    }
+    const srcMeta = keptSourceMeta.get(record.sourceId);
+    if (!srcMeta || record.chatId !== srcMeta.chatId || record.messageId !== srcMeta.messageId) {
       report.droppedAssertions++;
       continue;
     }
@@ -86,18 +98,22 @@ export async function sanitizeImportedMemoryBundle(records, { getChat }) {
     const message = chat?.messages?.find(item => item?.id === record.messageId);
     const content = String(message?.content || "");
     const evidence = String(record.evidence || "").slice(0, 500);
-    const position = evidence ? content.indexOf(evidence) : -1;
-    if (!message || position < 0 || !evidence) {
+    const position = evidence.trim() ? content.indexOf(evidence) : -1;
+    if (!message || position < 0 || !evidence.trim()) {
       report.droppedAssertions++;
       continue;
     }
     // pinned is never set by any legit code path; honoring an imported
     // value would hand the backup a permanent +4 ranking boost.
-    const { pinned, ...rest } = record;
-    void pinned;
     keptAssertionIds.add(record.assertionId);
+    keptAssertionMeta.set(record.assertionId, { chatId: srcMeta.chatId, sourceId: record.sourceId });
     keptAssertions.push({
-      ...rest,
+      assertionId: record.assertionId,
+      sourceId: record.sourceId,
+      chatId: srcMeta.chatId,
+      messageId: srcMeta.messageId,
+      sourceRole: srcMeta.role,
+      kind: MEMORY_KINDS.has(record.kind) ? record.kind : "event",
       evidence,
       evidenceStart: position,
       evidenceEnd: position + evidence.length,
@@ -106,6 +122,11 @@ export async function sanitizeImportedMemoryBundle(records, { getChat }) {
       confidence: clampUnit(record.confidence, 0.5),
       visibility: record.visibility === "active" ? "active" : "hidden",
       stateStatus: MEMORY_STATUSES.has(record.stateStatus) ? record.stateStatus : "active",
+      stateKey: record.stateKey ? String(record.stateKey).slice(0, 120) : null,
+      origin: record.origin === "regex" ? "regex" : "model",
+      createdAt: record.createdAt || new Date().toISOString(),
+      updatedAt: record.updatedAt || new Date().toISOString(),
+      sourceTimestamp: record.sourceTimestamp || srcMeta.sourceTimestamp || null,
       entities: normalizeStringList(record.entities),
       aliases: normalizeStringList(record.aliases)
     });
@@ -115,7 +136,8 @@ export async function sanitizeImportedMemoryBundle(records, { getChat }) {
   //    collide with (and later shadow) legit postings.
   const keptPostings = [];
   for (const record of (records.memoryPostings || [])) {
-    if (!record || typeof record !== "object" || !keptAssertionIds.has(record.assertionId) || !keptSourceIds.has(record.sourceId)) {
+    const assertionMeta = record && typeof record === "object" ? keptAssertionMeta.get(record.assertionId) : null;
+    if (!assertionMeta || !keptSourceIds.has(record.sourceId) || record.chatId !== assertionMeta.chatId || record.sourceId !== assertionMeta.sourceId) {
       report.droppedPostings++;
       continue;
     }
@@ -125,30 +147,36 @@ export async function sanitizeImportedMemoryBundle(records, { getChat }) {
       continue;
     }
     keptPostings.push({
-      postingId: `${record.chatId}|${term}|${record.assertionId}`,
-      chatId: record.chatId,
+      postingId: `${assertionMeta.chatId}|${term}|${record.assertionId}`,
+      chatId: assertionMeta.chatId,
       term,
       assertionId: record.assertionId,
-      sourceId: record.sourceId
+      sourceId: assertionMeta.sourceId
     });
   }
 
-  // 4. Jobs: only for kept sources, with normalized durable-queue state.
+  // 4. Jobs: only for kept sources, canonicalized and deduplicated per sourceId.
   const now = new Date().toISOString();
   const keptJobs = [];
+  const seenJobSources = new Set();
   for (const record of (records.memoryJobs || [])) {
-    if (!record || typeof record !== "object" || !record.jobId || !keptSourceIds.has(record.sourceId)) {
+    const srcMeta = record && typeof record === "object" ? keptSourceMeta.get(record.sourceId) : null;
+    if (!srcMeta || !record.jobId || record.chatId !== srcMeta.chatId || seenJobSources.has(record.sourceId)) {
       report.droppedJobs++;
       continue;
     }
+    seenJobSources.add(record.sourceId);
     const state = JOB_STATES.has(record.state) ? record.state : "pending";
     keptJobs.push({
-      ...record,
+      jobId: `job_${record.sourceId}`,
+      sourceId: record.sourceId,
+      chatId: srcMeta.chatId,
       state: state === "running" ? "retry" : state,
       leaseUntil: 0,
       availableAt: state === "complete" || state === "blocked" ? Number.MAX_SAFE_INTEGER : Date.now(),
-      attempts: Number.isFinite(Number(record.attempts)) ? Number(record.attempts) : 0,
+      attempts: Number.isFinite(Number(record.attempts)) ? Math.max(0, Math.trunc(Number(record.attempts))) : 0,
       lastError: record.lastError ? String(record.lastError).slice(0, 800) : null,
+      createdAt: record.createdAt || now,
       updatedAt: now
     });
   }
