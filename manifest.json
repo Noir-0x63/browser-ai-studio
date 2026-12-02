@@ -1,7 +1,7 @@
 {
-  "name": "Studio AI",
-  "short_name": "Studio",
-  "description": "Minimalist AI Studio interface with Gemma and Gemini",
+  "name": "Browser AI Studio",
+  "short_name": "Browser AI Studio",
+  "description": "Client-side AI Studio workspace with sandboxed Python execution, document generation, verifiable memory, and interactive Canvas.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

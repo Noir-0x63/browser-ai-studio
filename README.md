@@ -1,8 +1,12 @@
-# Reverie Studio
+# Browser AI Studio
 
-PWA de chat con frontend compartido por una aplicación nativa Tauri. Incluye adjuntos, persistencia robusta en IndexedDB, permisos agentic, telemetría de tokens, control TPM, compactación incremental de contexto, herramientas web opcionales y un banco local de stickers invocable por la IA.
+**Early-stage software — Unaudited; may contain bugs or breaking changes.**
 
-## Desarrollo
+Browser AI Studio is a client-side AI workspace running directly in the browser. It combines multi-provider LLM chat (Google Gemini / Gemma and OpenCode Go), an in-browser Python execution sandbox (Pyodide WebAssembly) for generating downloadable documents (PDF, DOCX, XLSX, PPTX, charts), verifiable local memory, an interactive HTML/SVG/DIL Canvas, and optional web & image-generation tools.
+
+> **Disclaimer:** This project is in an early development stage and has **not** undergone a formal third-party security or reliability audit. Do not rely on it for production-critical workloads or sensitive data without independent verification.
+
+## Development
 
 ```bash
 npm ci
@@ -10,65 +14,26 @@ npm test
 npm run dev
 ```
 
-La aplicación queda disponible en `http://127.0.0.1:1420`.
+The development server runs at `http://127.0.0.1:1420`.
 
-## Build
+## Production Build
 
 ```bash
 npm run build
-npm run native:build
 ```
 
-## Arquitectura del frontend
+Static assets and Cloudflare Pages Functions (`functions/api/*`) are output to `dist/`.
 
-- `index.html`: estructura semántica, sin CSS ni lógica de aplicación inline.
-- `app.js`: coordinación de UI y flujo de conversación.
-- `app-config.js`: prompt base y políticas descriptivas de permisos.
-- `storage-manager.js`: IndexedDB, revisiones, adjuntos y recuperación.
-- `agent-runtime.js`: declaraciones y normalización de herramientas.
-- `token-telemetry.js`: medición, ventanas de contexto y límites TPM.
-- `context-compaction.js`: memoria incremental y trazabilidad del resumen.
-- `web-tools.js`: modos web, validación de URLs y evidencia de Google Search/URL Context.
-- `sticker-system.js`: catálogo semántico, validación de imágenes y declaración de la herramienta `send_sticker`.
-- `image-engine.js`: modos de frecuencia de ilustraciones, ancla de estilo artístico, referencias de personaje/escenario y clientes REST de Cloudflare Workers AI (FLUX.1 schnell y FLUX.2 klein 4B).
-- `styles/`: cascada dividida por responsabilidad.
-- `src-tauri/`: broker nativo y aplicación de permisos efectivos.
+## Architecture
 
-## Herramientas web
-
-- Permanecen desactivadas por defecto y se configuran por conversación desde **Detalles**.
-- **Leer URLs** solo acepta enlaces públicos `http(s)` escritos en el mensaje actual, con un máximo de 20.
-- **Google Search + URLs** permite al modelo buscar y también consultar los enlaces proporcionados.
-- Las consultas, fuentes y estados de recuperación se conservan junto a la respuesta y sobreviven a la compactación.
-- El contenido web se trata como evidencia externa no confiable y su consumo se refleja en la telemetría de tokens.
-- En modelos Gemini 2.5 las herramientas locales se pausan durante un turno web; Gemini 3 permite combinarlas.
-
-## Ilustraciones (Cloudflare Workers AI)
-
-- La herramienta `generate_image` está disponible en cualquier modo de conversación y en ambos proveedores (Gemini y OpenCode Go); se activa por conversación desde **Detalles**.
-- Modos de frecuencia: ocasional (1 por respuesta), narrativa (2) y cinematográfica (3). El free tier de Cloudflare permite 10.000 neurons al día.
-- El **estilo artístico** fijado en la conversación se antepone automáticamente a cada prompt para que el estilo no drifta entre ilustraciones.
-- Las imágenes generadas pueden fijarse como **referencia de personaje o escenario**: las ilustraciones siguientes pasan esas referencias al motor para mantener identidades idénticas. Motor seleccionable por conversación: **Cloudflare FLUX.1 schnell / FLUX.2 klein 4B** (neurons) o **Google Nano Banana 2** (`gemini-3.1-flash-image` vía Interactions API, reutiliza la API key de Google del chat, hasta 14 referencias nativas, `store:false`). Automático usa FLUX rápido y klein con referencias.
-- Cada ilustración se persiste como attachment del mensaje y se muestra como preview limpia bajo la respuesta, con acciones de fijar referencia al pasar el cursor.
-- El Account ID y el API token de Cloudflare se guardan solo en localStorage y no se incluyen en los respaldos.
-- `api.cloudflare.com` bloquea llamadas directas de navegador (405 en preflight OPTIONS). En desarrollo el proxy de Vite (`/api/cf` en `vite.config.js`) lo resuelve automáticamente; para la PWA desplegada, publica el Worker de `scripts/cf-proxy-worker.js` (añade CORS y reenvía tal cual) y fija su URL en Ajustes → API base.
-
-## Stickers
-
-- El banco acepta PNG, JPEG, GIF y WebP de hasta 5 MB; SVG se rechaza para evitar contenido activo.
-- Cada sticker tiene un ID estable, nombre, significado y etiquetas. El modelo solo recibe esos metadatos, nunca el archivo.
-- La función es desactivable por conversación y ofrece modos ocasional, expresivo y roleplay con límites aplicados por la interfaz.
-- Archivar un sticker lo retira del catálogo activo, pero conserva su blob para que los mensajes históricos sigan renderizándolo.
-- El respaldo completo exporta e importa el banco de forma aditiva y remapea IDs cuando encuentra conflictos.
-
-## Invariantes de datos
-
-- La base local usa `StudioAI_DB`, versión 4.
-- Los chats completos permanecen en `conversations`; la compactación no elimina mensajes.
-- Los campos web son aditivos: no requieren migrar la base ni reescribir chats existentes.
-- El almacén `stickers` se crea mediante una migración aditiva; no reescribe conversaciones, adjuntos, revisiones ni memoria.
-- Las escrituras importantes generan revisiones recuperables.
-- La importación de respaldos combina datos y nunca vacía la base existente.
-- Las credenciales se guardan localmente y no deben incorporarse al repositorio.
-
-El tag `pre-refactor-2026-10-02` conserva el estado estable anterior a la modularización.
+- `index.html`, `styles/`: Semantic HTML and modular CSS (`main.css`, `sidebar.css`, `conversation.css`, `panels.css`, `mobile.css`, `dil.css`).
+- `app.js`: Core UI state, multi-chat concurrency isolation, streaming loops, and Canvas/tool orchestration.
+- `app-config.js`: Provider definitions, model metadata, and mode-specific system prompts (`study`, `casual`, `roleplay`, `execution`).
+- `execution-engine.js` & `public/workers/pyodide-worker.js`: Per-chat isolated Pyodide Web Workers with `/mnt/data` virtual filesystem and IndexedDB file persistence.
+- `document-inspector.js`: Structural inspection for PDF, DOCX, XLSX, PPTX, and CSV/TSV files.
+- `storage-manager.js`: IndexedDB persistence for conversations, revisions, attachments, generated files, and stickers.
+- `memory-store.js`, `memory-core.js`, `memory-import.js`: Verifiable local memory extraction, provenance validation, and retrieval.
+- `dil-engine.js` & `artifact-engine.js`: Dynamic Interactive Layout (DIL) renderer with AST expression evaluation and sandboxed Canvas preview.
+- `token-telemetry.js` & `context-compaction.js`: Token accounting, TPM rate limiting, and incremental context compaction.
+- `opencode-provider.js`, `web-tools.js`, `image-engine.js`, `sticker-system.js`: Provider adapters and tool integrations.
+- `functions/api/`: Cloudflare Pages Functions proxies for OpenCode Go and Cloudflare Workers AI.

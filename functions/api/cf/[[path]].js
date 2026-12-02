@@ -10,7 +10,7 @@ function resolveAllowedCorsOrigin(request) {
   if (!origin) return new URL(request.url).origin;
   const reqOrigin = new URL(request.url).origin;
   if (origin === reqOrigin) return origin;
-  if (/^https:\/\/(?:[a-z0-9-]+\.)?reverie-studio\.pages\.dev$/i.test(origin) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(origin)) {
+  if (/^https:\/\/(?:[a-z0-9-]+\.)?(?:browser-ai-studio|reverie-studio)\.pages\.dev$/i.test(origin) || /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(origin)) {
     return origin;
   }
   return reqOrigin;
